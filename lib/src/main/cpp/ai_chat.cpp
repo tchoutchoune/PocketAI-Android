@@ -883,10 +883,13 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(JNIEnv *env, 
             finish_generation();
             throw_io(env, "This model cannot slide its context; reset the conversation"); return nullptr;
         }
-        apply_threads();
         sampled_tokens.reserve(budget.limit);
         const auto token = common_sampler_sample(sampler, context, -1);
-        if (decode_main({token}, true, "generation")) {
+        // The serialized engine decodes one token per step. Reuse storage;
+        // decode_main also applies the latest thermal thread limit.
+        static llama_tokens step(1);
+        step[0] = token;
+        if (decode_main(step, true, "generation")) {
             context_dirty = true;
             finish_generation();
             if (!cancelled.load()) throw_io(env, "Native token decode failed; reset or reduce model/context size");

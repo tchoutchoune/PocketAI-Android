@@ -153,7 +153,6 @@ class MainActivity : AppCompatActivity() {
             })
         }
         root.addView(tabs, LinearLayout.LayoutParams(-1, dp(56)))
-        renderModels()
         renderCreation()
         renderSettings()
         tabs.getTabAt(selectedTab)?.select()
@@ -175,7 +174,7 @@ class MainActivity : AppCompatActivity() {
                     val oldCount = shownMessages.size
                     if (shownMessages != state.messages) {
                         val changed = shownMessages.size == state.messages.size &&
-                            shownMessages.dropLast(1) == state.messages.dropLast(1)
+                            (0 until shownMessages.lastIndex).all { shownMessages[it] == state.messages[it] }
                         val newMessage = state.messages.size > oldCount
                         shownMessages.clear()
                         shownMessages.addAll(state.messages)
@@ -188,7 +187,7 @@ class MainActivity : AppCompatActivity() {
                         if (streamingFollow.following) scrollChatToBottom()
                     }
                     val key = state.busy to state.modelName
-                    if (key != lastModelsKey) { renderModels(); lastModelsKey = key }
+                    if (selectedTab == 1 && key != lastModelsKey) { renderModels(); lastModelsKey = key }
                     val creationKey = state.busy to state.artifacts.size
                     if (lastCreationKey != creationKey) { renderCreation(); lastCreationKey = creationKey }
                     state.error?.let { showError(it); model.dismissError() }
@@ -325,13 +324,32 @@ class MainActivity : AppCompatActivity() {
         modelsPanel.addView(text(profile.summary, 14f))
         modelsPanel.addView(text("PocketAI estime la marge mémoire avec la RAM réellement disponible. « Idéal » privilégie la fluidité ; « Exigeant » peut réduire automatiquement le contexte ou le GPU. Les fichiers restent sur ton téléphone.", 14f))
         modelsPanel.addView(button("Importer un fichier GGUF") { importPicker.launch(arrayOf("*/*")) }.apply { isEnabled = !model.state.value.busy })
+        val updates = model.models.updates
+        modelsPanel.addView(SwitchMaterial(this).apply {
+            text = "Mises à jour automatiques"
+            isChecked = updates.enabled
+            setOnCheckedChangeListener { _, checked ->
+                runCatching { updates.schedule(checked) }.onFailure { showError("Planification impossible.") }
+            }
+        })
+        modelsPanel.addView(text("Chaque jour en charge sur réseau non facturé au volume. Seuls les modèles du catalogue déjà installés sont suivis. Une nouvelle révision garde l’ancienne copie.", 13f))
+        modelsPanel.addView(text(updates.status, 13f))
+        modelsPanel.addView(button("Vérifier maintenant") {
+            MaterialAlertDialogBuilder(this).setTitle("Actualiser les modèles installés ?")
+                .setMessage("Les nouvelles versions seront téléchargées sur le réseau actuel. Plusieurs Go peuvent être nécessaires.")
+                .setNegativeButton("Annuler", null).setPositiveButton("Actualiser") { _, _ -> model.updateModels() }.show()
+        }.apply { isEnabled = !model.state.value.busy })
         modelsPanel.addView(text("Modèles installés", 18f, true))
+        val managed = ModelRepository.catalogue.mapNotNull { entry ->
+            updates.current(entry)?.let { it.name to entry }
+        }.toMap()
         val installed = model.models.installed()
         if (installed.isEmpty()) modelsPanel.addView(text("Aucun modèle pour l’instant. Importe un GGUF ou choisis un modèle vérifié ci-dessous.", 14f))
         installed.forEach { file ->
             val advice = profile.adviseModel(file.length(), model.performanceMode)
             val contents = column()
-            contents.addView(text(file.nameWithoutExtension, 16f, true))
+            contents.addView(text(managed[file.name]?.let { "${it.title} · version suivie" } ?: file.nameWithoutExtension, 16f, true))
+            if (file.name in managed) contents.addView(text(file.name, 12f))
             contents.addView(text("${advice.fit.label} · ${"%.2f".format(file.length() / (1024.0 * 1024 * 1024))} Go · contexte ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}", 13f))
             contents.addView(text(advice.detail, 12f))
             val controls = row()
@@ -349,25 +367,26 @@ class MainActivity : AppCompatActivity() {
         }
         if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") { model.unloadModel() }.apply { isEnabled = !model.state.value.busy })
         modelsPanel.addView(text("Catalogue vérifié", 18f, true))
+        modelsPanel.addView(text("14 modèles · GGUF texte · empreinte SHA-256 contrôlée à l’installation. La compatibilité réelle dépend du pilote et de la mémoire.", 13f))
+        val priority = listOf("qwen3.5-4b-q4_k_m", "gemma-4-e2b-it-q4_k_m", "qwen3.5-2b-q4_k_m")
         ModelRepository.catalogue
             .map { it to profile.adviseModel(it.sizeBytes, model.performanceMode) }
-            .sortedWith(compareBy<Pair<ModelEntry, ModelAdvice>> { it.second.fit.ordinal }.thenBy { it.first.sizeBytes })
+            .sortedWith(compareBy<Pair<ModelEntry, ModelAdvice>> { it.second.fit.ordinal }.thenBy { priority.indexOf(it.first.id).let { i -> if (i < 0) 99 else i } }.thenBy { it.first.sizeBytes })
             .forEach { (entry, advice) ->
-                val expectedName = Uri.parse(entry.url).lastPathSegment.orEmpty()
-                val alreadyInstalled = installed.any { it.name.equals(expectedName, ignoreCase = true) }
+                val alreadyInstalled = managed.values.any { it.id == entry.id }
                 val contents = column()
                 contents.addView(text("${entry.title} · ${advice.fit.label}", 17f, true))
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
                 contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
-                contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Go · intégrité SHA-256 vérifiée", 12f))
+                contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
                 controls.addView(button(if (alreadyInstalled) "Déjà installé" else if (advice.fit == ModelFit.AVOID) "Mémoire insuffisante" else "Télécharger") {
                     MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
-                        .setMessage("Le téléchargement utilise Internet et ${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Go de stockage. Consulte la licence du modèle avant utilisation.")
+                        .setMessage("Le téléchargement utilise Internet et ${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio de stockage environ. Consulte la licence du modèle avant utilisation.")
                         .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
                 }.apply { isEnabled = !model.state.value.busy && !alreadyInstalled && advice.fit != ModelFit.AVOID })
-                controls.addView(button("Licence") { openLink(entry.licenseUrl) })
+                controls.addView(button("Source") { openLink(entry.licenseUrl) })
                 contents.addView(controls); modelsPanel.addView(card(contents))
             }
     }
@@ -676,7 +695,7 @@ class MainActivity : AppCompatActivity() {
         listOf(chat, modelsPanel.parent as View, creationPanel.parent as View, settingsPanel.parent as View).forEachIndexed { index, view ->
             view.visibility = if (index == selectedTab) View.VISIBLE else View.GONE
         }
-        if (selectedTab == 1) renderModels()
+        if (selectedTab == 1) { renderModels(); lastModelsKey = model.state.value.busy to model.state.value.modelName }
         if (selectedTab == 2) renderCreation()
         if (selectedTab == 3) renderSettings()
     }

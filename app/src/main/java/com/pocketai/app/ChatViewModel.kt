@@ -139,6 +139,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         logs.event("application_started")
+        runCatching { models.updates.schedule() }.onFailure { logs.failure("update_schedule", it) }
         thermalRegistered = runCatching {
             power.addThermalStatusListener(application.mainExecutor, thermalListener)
             true
@@ -232,6 +233,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun importModel(uri: android.net.Uri) = task("Importation du modèle…") {
         val file = models.import(uri)
         update { it.copy(status = "${file.name} importé") }
+    }
+
+    fun updateModels() = task("Vérification des modèles…") {
+        val summary = models.updates.refresh(models, false)
+        logs.event("model_updates=$summary")
+        update { it.copy(status = summary) }
     }
 
     fun downloadModel(entry: ModelEntry) = task("Téléchargement de ${entry.title}…") {
@@ -536,7 +543,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     buffer.append(token)
                     chunks++
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastPaint >= 100) {
+                    if (now - lastPaint >= (if (buffer.length > 12000) 180L else 85L)) {
                         lastPaint = now
                         update { s -> s.copy(messages = s.messages.map { if (it.id == response.id) it.copy(content = buffer.toString()) else it }) }
                     }

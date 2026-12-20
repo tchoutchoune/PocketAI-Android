@@ -36,7 +36,9 @@ data class ModelEntry(
 )
 
 /** Private GGUF storage. Downloads are pinned, authenticated by checksum, and never overwrite imports. */
-class ModelRepository(private val context: Context) {
+class ModelRepository(private val context: Context,
+    private val transport: ((String, Long) -> HttpsURLConnection)? = null,
+) {
     private val directory = File(context.filesDir, "models").apply { mkdirs() }
 
     fun installed(): List<File> = directory.listFiles().orEmpty().filter {
@@ -79,60 +81,116 @@ class ModelRepository(private val context: Context) {
         }
     }
 
-    suspend fun download(entry: ModelEntry, onProgress: (downloaded: Long, total: Long) -> Unit): File =
+    internal val updates = ModelUpdates(context)
+
+    internal fun latestBlocking(seed: ModelEntry): ModelEntry {
+        val connection = openHttps("https://huggingface.co/api/models/${PublishedModel.repo(seed)}?blobs=true")
+        try {
+            val out = java.io.ByteArrayOutputStream()
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    require(out.size() + count <= 2_097_152)
+                    out.write(buffer, 0, count)
+                }
+            }
+            return PublishedModel.parse(seed, out.toString("UTF-8"))
+        } finally { connection.disconnect() }
+    }
+
+    internal suspend fun latest(seed: ModelEntry) = withContext(Dispatchers.IO) { latestBlocking(seed) }
+
+    suspend fun download(entry: ModelEntry, onProgress: (Long, Long) -> Unit): File {
+        require(entry in catalogue) { "Modèle hors catalogue." }
+        val published = try { latest(entry) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { entry }
+        return install(published, null, onProgress)
+    }
+
+    internal suspend fun install(entry: ModelEntry, previous: File?, onProgress: (Long, Long) -> Unit): File =
         withContext(Dispatchers.IO) {
             ioMutex.withLock {
+                if (previous != null) require(updates.current(entry) == previous)
                 val expectedHash = entry.sha256?.lowercase(Locale.ROOT)
                 require(expectedHash != null && expectedHash.matches(Regex("[a-f0-9]{64}"))) {
                     "Une empreinte SHA-256 officielle est requise pour le téléchargement."
                 }
                 require(entry.sizeBytes >= 16) { "Taille du modèle invalide." }
-                val name = safeFilename(URL(entry.url).path.substringAfterLast('/'))
+                val stem = safeFilename(URL(entry.url).path.substringAfterLast('/')).removeSuffix(".gguf")
+                val name = "$stem-${expectedHash.take(10)}.gguf"
                 val preferred = File(directory, name)
                 if (preferred.isFile && preferred.length() == entry.sizeBytes &&
                     runCatching { validateHeader(preferred) }.isSuccess && sha256(preferred) == expectedHash
                 ) {
+                    updates.register(entry, preferred)
                     onProgress(entry.sizeBytes, entry.sizeBytes)
                     return@withLock preferred
                 }
-                preflight(entry.sizeBytes)
                 val destination = uniqueFile(name)
-                val temporary = partialFile()
+                val temporary = File(directory, ".sync-${entry.id}-$expectedHash.part")
+                directory.listFiles().orEmpty().filter {
+                    it.name.startsWith(".sync-${entry.id}-") && it.extension == "part" && it != temporary
+                }.forEach { it.delete() }
+                var offset = temporary.length()
+                if (offset >= entry.sizeBytes) {
+                    temporary.delete()
+                    offset = 0
+                }
+                preflight(entry.sizeBytes, offset)
                 var connection: HttpsURLConnection? = null
                 try {
-                    connection = openHttps(entry.url)
+                    connection = openHttps(entry.url, offset)
+                    if (connection.responseCode == 200) {
+                        offset = 0
+                        temporary.delete()
+                        preflight(entry.sizeBytes)
+                    } else {
+                        require(validRange(connection.getHeaderField("Content-Range"), offset, entry.sizeBytes))
+                    }
                     val advertisedLength = connection.contentLengthLong
-                    require(advertisedLength <= 0 || advertisedLength == entry.sizeBytes) {
-                        "La taille annoncée ne correspond pas au catalogue officiel."
+                    require(advertisedLength <= 0 || advertisedLength == entry.sizeBytes - offset) {
+                        "La taille annoncée ne correspond pas au catalogue."
                     }
                     val digest = MessageDigest.getInstance("SHA-256")
+                    if (offset > 0) digestFile(temporary, digest)
                     val count = connection.inputStream.use {
-                        copyToFile(it, temporary, entry.sizeBytes, digest) { progress ->
+                        copyToFile(it, temporary, entry.sizeBytes, digest, offset) { progress ->
                             onProgress(progress, entry.sizeBytes)
                         }
                     }
-                    require(count == entry.sizeBytes) { "Téléchargement incomplet : recommencez." }
-                    validateHeader(temporary)
-                    require(digest.digest().toHex() == expectedHash) {
-                        "Empreinte SHA-256 incorrecte : le modèle téléchargé a été supprimé."
+                    require(count == entry.sizeBytes) { "Téléchargement incomplet. Relance pour reprendre." }
+                    try {
+                        validateHeader(temporary)
+                        require(digest.digest().toHex() == expectedHash) { "Empreinte SHA-256 incorrecte." }
+                    } catch (e: Exception) {
+                        temporary.delete()
+                        throw e
                     }
                     currentCoroutineContext().ensureActive()
+                    if (previous != null && updates.current(entry) != previous) {
+                        temporary.delete()
+                        error("Modèle supprimé pendant le transfert.")
+                    }
                     commit(temporary, destination)
+                    updates.register(entry, destination)
                     onProgress(count, entry.sizeBytes)
                     destination
                 } finally {
                     connection?.disconnect()
-                    temporary.delete()
+                    if (temporary.length() == 0L) temporary.delete()
                 }
             }
         }
 
-    private fun preflight(bytes: Long) {
+    private fun preflight(bytes: Long, offset: Long = 0) {
         require(bytes <= modelSizeLimit()) {
             "Ce modèle dépasse le budget mémoire prudent de cet appareil. Choisissez un modèle plus petit."
         }
-        require(directory.usableSpace >= bytes + STORAGE_RESERVE) {
-            "Espace insuffisant : libérez au moins ${((bytes + STORAGE_RESERVE) / MIB)} Mo."
+        require(directory.usableSpace >= bytes - offset + STORAGE_RESERVE) {
+            "Espace insuffisant : libérez au moins ${((bytes - offset + STORAGE_RESERVE) / MIB)} Mo."
         }
     }
 
@@ -147,12 +205,13 @@ class ModelRepository(private val context: Context) {
         target: File,
         maximumBytes: Long,
         digest: MessageDigest? = null,
+        offset: Long = 0,
         progress: ((Long) -> Unit)? = null,
     ): Long {
-        var count = 0L
+        var count = offset
         var lastReport = 0L
         BufferedInputStream(input, BUFFER_BYTES).use { buffered ->
-            FileOutputStream(target).use { fileOutput ->
+            FileOutputStream(target, offset > 0).use { fileOutput ->
                 BufferedOutputStream(fileOutput, BUFFER_BYTES).use { output ->
                     val buffer = ByteArray(BUFFER_BYTES)
                     while (true) {
@@ -182,6 +241,11 @@ class ModelRepository(private val context: Context) {
 
     private suspend fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
+        digestFile(file, digest)
+        return digest.digest().toHex()
+    }
+
+    private suspend fun digestFile(file: File, digest: MessageDigest) {
         file.inputStream().buffered(BUFFER_BYTES).use { input ->
             val buffer = ByteArray(BUFFER_BYTES)
             while (true) {
@@ -191,7 +255,6 @@ class ModelRepository(private val context: Context) {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().toHex()
     }
 
     private fun uniqueFile(name: String): File {
@@ -212,15 +275,17 @@ class ModelRepository(private val context: Context) {
         }
     }
 
-    private fun openHttps(address: String): HttpsURLConnection {
+    private fun openHttps(address: String, offset: Long = 0): HttpsURLConnection {
+        transport?.let { return it(address, offset) }
         var next = URL(address)
         repeat(6) {
             require(next.protocol == "https" && next.userInfo == null) { "Seules les adresses HTTPS sont autorisées." }
             val connection = next.openConnection() as HttpsURLConnection
+            if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 20_000
             connection.readTimeout = 20_000
-            connection.setRequestProperty("User-Agent", "PocketAI-Android/4.0")
+            connection.setRequestProperty("User-Agent", "PocketAI-Android/4.4")
             connection.setRequestProperty("Accept-Encoding", "identity")
             try {
                 val code = connection.responseCode
@@ -229,7 +294,7 @@ class ModelRepository(private val context: Context) {
                     next = URL(next, location)
                     connection.disconnect()
                 } else {
-                    if (code != 200) throw IOException("Le serveur du modèle répond HTTP $code.")
+                    if (code != 200 && !(code == 206 && offset > 0)) throw IOException("Le serveur du modèle répond HTTP $code.")
                     return connection
                 }
             } catch (error: Exception) {
@@ -247,8 +312,99 @@ class ModelRepository(private val context: Context) {
         private const val BUFFER_BYTES = 256 * 1024
         private val ioMutex = Mutex()
 
-        /** Sizes, SHA-256 (LFS OID), revisions and licenses checked against the official HF API. */
+        internal fun validRange(value: String?, offset: Long, size: Long): Boolean =
+            offset in 1 until size && value == "bytes $offset-${size - 1}/$size"
+
+        // Immutable initial snapshots. Runtime updates stay within the same repo and filename.
         val catalogue: List<ModelEntry> = listOf(
+            ModelEntry(
+                id = "gemma-4-e2b-it-q4_k_m", title = "Gemma 4 E2B",
+                url = "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf",
+                sizeBytes = 3106738272L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Français, synthèse et rédaction",
+                sha256 = "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+                licenseUrl = "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF",
+            ),
+            ModelEntry(
+                id = "gemma-4-e4b-it-q4_k_m", title = "Gemma 4 E4B",
+                url = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
+                sizeBytes = 4977171584L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Analyse et rédaction approfondie",
+                sha256 = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
+                licenseUrl = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3.5-0.8b-q4_k_m", title = "Qwen 3.5 0,8B",
+                url = "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf",
+                sizeBytes = 532517120L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Tâches simples et réponses courtes",
+                sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3.5-4b-q4_k_m", title = "Qwen 3.5 4B",
+                url = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+                sizeBytes = 2740937888L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Code, raisonnement et documents",
+                sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3.5-2b-q4_k_m", title = "Qwen 3.5 2B",
+                url = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+                sizeBytes = 1280835840L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Usage quotidien et résumés rapides",
+                sha256 = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3-0.6b-q4_k_m", title = "Qwen 3 0,6B",
+                url = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
+                sizeBytes = 396705472L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Très faible consommation mémoire",
+                sha256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3-4b-instruct-2507-q4_k_m", title = "Qwen 3 4B Instruct 2507",
+                url = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+                sizeBytes = 2497281120L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Instructions directes et code",
+                sha256 = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3-8b-q4_k_m", title = "Qwen 3 8B",
+                url = "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-Q4_K_M.gguf",
+                sizeBytes = 5027784512L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Raisonnement, RAM importante",
+                sha256 = "120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3.5-9b-q4_k_m", title = "Qwen 3.5 9B",
+                url = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+                sizeBytes = 5680522464L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Analyse complexe, RAM importante",
+                sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF",
+            ),
+            ModelEntry(
+                id = "lfm2.5-1.2b-instruct-q4_k_m", title = "LFM 2.5 1,2B Instruct",
+                url = "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/b01cc872e5918b0fdec170003cd854851e3ed854/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+                sizeBytes = 730895584L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Extraction et tâches courtes",
+                sha256 = "856aeee6d85ac684b1db8dee48795b44fc06731ecda03aee36ece682413a9b9a",
+                licenseUrl = "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF",
+            ),
+            ModelEntry(
+                id = "smollm3-3b-q4_k_m", title = "SmolLM3 3B",
+                url = "https://huggingface.co/unsloth/SmolLM3-3B-GGUF/resolve/a7bc17204c8a326d6bd6e466e076959eddae2025/SmolLM3-3B-Q4_K_M.gguf",
+                sizeBytes = 1915306528L, description = "Q4_K_M · Unsloth · texte local",
+                useCases = "Rédaction multilingue et synthèse",
+                sha256 = "4de907d2d388a5508fb7cb443a06effe14cce3518b0a78d3bdd9e74d9edce989",
+                licenseUrl = "https://huggingface.co/unsloth/SmolLM3-3B-GGUF",
+            ),
             ModelEntry(
                 id = "qwen2.5-0.5b-q4_k_m",
                 title = "Qwen 2.5 · 0,5B · rapide",

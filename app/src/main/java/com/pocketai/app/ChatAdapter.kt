@@ -146,6 +146,7 @@ class ChatAdapter(
         holder.actions.visibility = if (message.isStreaming || visible.isBlank()) View.GONE else View.VISIBLE
         holder.export.visibility = if (message.isUser) View.GONE else View.VISIBLE
         holder.speak.visibility = if (message.isUser) View.GONE else View.VISIBLE
+        if (message.isStreaming) return
         holder.speak.text = if (speakingMessageId() == message.id) "Stop" else "Lire"
         holder.speak.contentDescription = if (speakingMessageId() == message.id) "Arrêter la lecture" else "Lire la réponse"
         holder.copy.setOnClickListener { onCopy(message) }
