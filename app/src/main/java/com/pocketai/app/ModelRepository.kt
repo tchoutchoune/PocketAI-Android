@@ -41,6 +41,16 @@ class ModelRepository(private val context: Context,
 ) {
     private val directory = File(context.filesDir, "models").apply { mkdirs() }
 
+    private fun partials() = directory.listFiles().orEmpty().filter { it.isFile && it.name.startsWith(".") && it.extension == "part" }
+
+    fun incompleteBytes() = partials().sumOf { it.length() }
+
+    suspend fun clearIncomplete() = withContext(Dispatchers.IO) {
+        check(ioMutex.tryLock()) { "Transfert en cours. Réessaie après la fin du transfert." }
+        try { partials().forEach { check(it.delete()) { "Suppression impossible." } } }
+        finally { ioMutex.unlock() }
+    }
+
     fun installed(): List<File> = directory.listFiles().orEmpty().filter {
         it.isFile && it.extension.equals("gguf", true) && runCatching { validateHeader(it) }.isSuccess
     }.sortedBy { it.name.lowercase(Locale.ROOT) }

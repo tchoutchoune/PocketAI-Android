@@ -51,6 +51,15 @@ class MainActivityTest {
         assertEquals(3, tabs(activity).selectedTabPosition)
     }
 
+    @Test fun noCopyPickerSupportsMultipleDocuments() {
+        val activity = start()
+        tabs(activity).getTabAt(1)!!.select()
+        button(activity, "Ouvrir des GGUF sans copie").performClick()
+        val intent = shadowOf(activity).nextStartedActivityForResult.intent
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+        assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+    }
+
     @Test fun importingModelUsesSystemDocumentPickerWithoutStoragePermissions() {
         val activity = start()
         tabs(activity).getTabAt(1)!!.select()

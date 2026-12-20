@@ -46,7 +46,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     internal val state = mutableState.asStateFlow()
     private var engine: InferenceEngine? = null
     private var activeJob: Job? = null
-    private var activeFile: File? = null
+    private var activeFile: ModelSource? = null
+    internal val localModels = LocalModels(application)
+    internal fun loaded(source: ModelSource) = activeFile?.key == source.key
+    internal val comparison get() = prefs.getString("comparison", "").orEmpty()
+    internal var compactMode: Boolean
+        get() = prefs.getBoolean("compact", false)
+        set(value) { prefs.edit().putBoolean("compact", value).apply() }
+    internal var autoUnload: Boolean
+        get() = prefs.getBoolean("autoUnload", true)
+        set(value) { prefs.edit().putBoolean("autoUnload", value).apply() }
+    private var releaseTimer: Job? = null
+
+    internal fun background(isBackground: Boolean) {
+        releaseTimer?.cancel()
+        if (isBackground && autoUnload) releaseTimer = viewModelScope.launch {
+            kotlinx.coroutines.delay(120_000L)
+            while (state.value.busy) kotlinx.coroutines.delay(2_000L)
+            if (activeFile != null && autoUnload) unloadModel()
+        }
+    }
+
+    internal fun linkModels(uris: List<android.net.Uri>) = task("Lecture des en-têtes GGUF…") {
+        val sources = mutableListOf<ModelSource>()
+        var failed = 0
+        for (uri in uris.distinct()) {
+            try { sources.add(localModels.link(uri)) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed++ }
+        }
+        if (sources.isEmpty()) error("Aucun GGUF local accessible. Choisis un fichier complet dans Téléchargements ou importe une copie.")
+        update { it.copy(status = "${sources.size} GGUF lié(s) sans copie · $failed refusé(s)") }
+        if (uris.size == 1) prepareModel(sources.single())
+    }
+
+    internal fun forget(source: ModelSource) {
+        if (state.value.busy || loaded(source)) return
+        localModels.forget(source)
+        update { it.copy(status = "Lien retiré · fichier original conservé") }
+    }
+
     private var activeOptions = InferenceOptions()
     private var needsHistoryRestore = true
     private val power = application.getSystemService(PowerManager::class.java)
@@ -61,9 +100,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         logs.event("thermal=$status thread_limit=$limit")
     }
 
-    private fun backendLearningKey(file: File): String {
+    private fun backendLearningKey(file: ModelSource): String {
         val identity = listOf(
-            file.name,
+            file.key,
             file.length().toString(),
             android.os.Build.FINGERPRINT,
             BuildConfig.SOURCE_REVISION,
@@ -73,7 +112,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         return BACKEND_LIMIT_PREFIX + digest
     }
 
-    private fun learnedBackendProfile(file: File): LearnedBackendProfile? {
+    private fun learnedBackendProfile(file: ModelSource): LearnedBackendProfile? {
         val key = backendLearningKey(file)
         val layers = prefs.getInt("${key}_layers", -1)
         if (layers < 0) return null
@@ -83,7 +122,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun persistBackendProfile(file: File, profile: LearnedBackendProfile) {
+    private fun persistBackendProfile(file: ModelSource, profile: LearnedBackendProfile) {
         val key = backendLearningKey(file)
         prefs.edit()
             .putInt("${key}_layers", profile.gpuLayers)
@@ -91,7 +130,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
     }
 
-    private fun quarantineGpuForSemanticFailure(file: File, reason: String) {
+    private fun quarantineGpuForSemanticFailure(file: ModelSource, reason: String) {
         val previous = learnedBackendProfile(file)
         persistBackendProfile(file, LearnedBackendProfile(gpuLayers = 0, cpuOutput = false))
         logs.event(
@@ -99,7 +138,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun learnBackendCompatibility(file: File, diagnostics: String): BackendHealth? {
+    private fun learnBackendCompatibility(file: ModelSource, diagnostics: String): BackendHealth? {
         val health = BackendHealthPolicy.parse(diagnostics) ?: return null
         val learned = health.learnedProfile ?: return health
         val previous = learnedBackendProfile(file)
@@ -230,6 +269,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         logs.event("local_attachment_cleared")
     }
 
+    fun clearPartials() = task("Nettoyage des transferts…") {
+        models.clearIncomplete()
+        update { it.copy(status = "Transferts incomplets effacés") }
+    }
+
     fun importModel(uri: android.net.Uri) = task("Importation du modèle…") {
         val file = models.import(uri)
         update { it.copy(status = "${file.name} importé") }
@@ -249,17 +293,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         update { it.copy(status = "${file.name} disponible") }
     }
 
-    fun loadModel(file: File) = task("Préparation de ${file.name}…") {
+    internal fun loadModel(file: ModelSource) = task("Préparation de ${file.name}…") {
+        prepareModel(file)
+    }
+
+    private suspend fun prepareModel(file: ModelSource) {
         val inference = inference()
         activeFile = null
         update { it.copy(modelName = null, diagnostics = "") }
         try {
             inference.cleanUp()
             val profile = HardwareProfile.detect(getApplication())
-            require(file.length() <= profile.availableRamBytes * 75 / 100) {
-                "La mémoire disponible est trop faible pour ce modèle. Ferme les autres applications ou choisis un modèle plus petit."
+            require(MemoryPolicy.fits(profile, file.bytes, compactMode)) {
+                "Mémoire insuffisante. Ferme les autres applications, essaie le mode RAM réduite ou choisis un modèle plus petit."
             }
-            val recommendedOptions = profile.recommend(file.length(), performanceMode)
+            val recommendedOptions = MemoryPolicy.options(profile, file.bytes, performanceMode, compactMode)
             val learnedProfile = learnedBackendProfile(file)
             val requestedOptions = BackendHealthPolicy.applyLearnedProfile(
                 recommendedOptions,
@@ -277,7 +325,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             activeOptions = requestedOptions
             inference.configure(requestedOptions)
-            inference.loadModel(file.absolutePath)
+            localModels.load(file, inference::loadModel)
 
             val allocationInfo = inference.diagnostics()
             val allocationHealth = learnBackendCompatibility(file, allocationInfo)
@@ -286,7 +334,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ?: requestedOptions.contextSize
 
             var selectedThreads = requestedOptions.threads
-            val canTune = requestedOptions.threads > 1 &&
+            val canTune = !compactMode && requestedOptions.threads > 1 &&
                 !profile.powerSave &&
                 profile.thermalStatus < PowerManager.THERMAL_STATUS_MODERATE &&
                 performanceMode != "eco"
@@ -347,7 +395,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             activeFile = file
             needsHistoryRestore = state.value.messages.isNotEmpty()
             logs.event("model_ready requested=$requestedOptions active=$activeOptions diagnostics=$info")
-            prefs.edit().putString("lastModel", file.name).apply()
+            prefs.edit().putString("lastModel", file.key).apply()
             update {
                 it.copy(
                     modelName = file.nameWithoutExtension,
@@ -364,6 +412,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             throw error
         }
+    }
+
+    internal fun lastUsed(source: ModelSource) = prefs.getString("lastModel", null) == source.key
+
+    internal fun compareModels(sources: List<ModelSource>) = task("Comparaison locale…") {
+        require(sources.size in 1..3)
+        val engine = inference()
+        val reports = mutableListOf<String>()
+        val battery = getApplication<Application>().getSystemService(android.os.BatteryManager::class.java)
+        fun charge() = battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0
+        activeFile = null
+        needsHistoryRestore = true
+        update { it.copy(modelName = null, diagnostics = "") }
+        engine.cleanUp()
+        for ((i, source) in sources.withIndex()) {
+            update { it.copy(status = "Test ${i+1}/${sources.size} · ${source.name}") }
+            val profile = HardwareProfile.detect(getApplication())
+            if (profile.thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE || profile.powerSave) {
+                reports.add("Test suspendu · température ou économie d’énergie")
+                break
+            }
+            try {
+                require(MemoryPolicy.fits(profile, source.bytes, compactMode)) { "RAM insuffisante" }
+                val options = MemoryPolicy.options(profile, source.bytes, "cpu", compactMode)
+                    .copy(temperature = 0f, contextSize = 1024, batchSize = if (compactMode) 64 else 128)
+                engine.configure(options)
+                engine.setThreadLimit(options.threads)
+                val before = charge()
+                val start = android.os.SystemClock.elapsedRealtime()
+                localModels.load(source, engine::loadModel)
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                engine.setSystemPrompt(SYSTEM_PROMPT)
+                var correct = 0
+                val questions = listOf("Calcule 2 + 2. Réponds uniquement par le nombre obtenu.",
+                    "Ajoute 1 au résultat précédent. Réponds uniquement par le nombre obtenu.")
+                for ((index, question) in questions.withIndex()) {
+                    val answer = StringBuilder()
+                    engine.sendUserPrompt(question, 48).collect { answer.append(it) }
+                    if (ResponseText.visible(answer.toString()).trim().trimEnd('.') == (4 + index).toString()) correct++
+                }
+                val pss = withContext(Dispatchers.IO) { android.os.Debug.getPss() / 1024 }
+                val speed = engine.bench(128, 32, 1, 1)
+                val after = charge()
+                val consumption = if (battery?.isCharging == false && before > after && after > 0)
+                    "Δ téléphone ${before-after} µAh" else "charge non mesurable"
+                reports.add("${source.name} · CPU ${options.threads} threads · ${if (compactMode) "compact" else "standard"}\n" +
+                    "Chargement ${elapsed} ms · cohérence $correct/2 · PSS $pss Mio · $consumption\n$speed")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { reports.add("${source.name} · ${e.message ?: "Échec"}") }
+            finally {
+                withContext(kotlinx.coroutines.NonCancellable) { engine.cleanUp() }
+            }
+            prefs.edit().putString("comparison", reports.joinToString("\n\n")).apply()
+        }
+        prefs.edit().putString("comparison", reports.joinToString("\n\n")).apply()
+        update { it.copy(status = "Comparaison terminée · résultats dans Modèles") }
     }
 
     fun unloadModel() = task("Libération de la mémoire…") {
@@ -404,13 +508,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun threadTuneKey(
-        file: File,
+        file: ModelSource,
         profile: HardwareProfile,
         gpuLayers: Int,
         cpuOutput: Boolean,
         contextSize: Int,
         maxThreads: Int,
-    ): String = "thread_tune_v3_sync_${file.name.hashCode()}_${file.length()}_${profile.cpuCores}_${gpuLayers}_out${if (cpuOutput) 1 else 0}_${contextSize}_t$maxThreads"
+    ): String = "thread_tune_v4_${compactMode}_${file.key.hashCode()}_${file.length()}_${profile.cpuCores}_${gpuLayers}_out${if (cpuOutput) 1 else 0}_${contextSize}_t$maxThreads"
 
     private data class PreparedPrompt(val text: String, val tokens: Int, val capacity: Int)
 

@@ -70,6 +70,9 @@ class MainActivity : AppCompatActivity() {
     private var speech: LocalSpeech? = null
     private var speakingMessageId: String? = null
 
+    private val linkPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) model.linkModels(uris)
+    }
     private val importPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(model::importModel)
     }
@@ -325,9 +328,90 @@ class MainActivity : AppCompatActivity() {
         modelsPanel.addView(text(profile.summary, 14f))
         if (HardwareProfile.requiresCpu(android.os.Build.MODEL))
             modelsPanel.addView(text("Protection OnePlus 15 active · calcul CPU uniquement, y compris en mode Performances.", 14f, true))
-        modelsPanel.addView(text("PocketAI estime la marge mémoire avec la RAM réellement disponible. « Idéal » privilégie la fluidité ; « Exigeant » peut réduire automatiquement le contexte ou le GPU. Les fichiers restent sur ton téléphone.", 14f))
-        modelsPanel.addView(button("Importer un fichier GGUF") { importPicker.launch(arrayOf("*/*")) }.apply { isEnabled = !model.state.value.busy })
+        val busy = model.state.value.busy
+        val compact = model.compactMode
+        modelsPanel.addView(button("Ouvrir des GGUF sans copie") {
+            linkPicker.launch(arrayOf("*/*"))
+        }.apply { isEnabled = !busy })
+        modelsPanel.addView(text("Un fichier se charge directement. Sélectionne plusieurs GGUF pour les ajouter à la liste sans les copier. Laisse les originaux en place pendant le calcul.", 13f))
+        modelsPanel.addView(SwitchMaterial(this).apply {
+            text = "RAM réduite · CPU et stockage"
+            isChecked = compact
+            isEnabled = !busy
+            setOnCheckedChangeListener { _, checked -> model.compactMode = checked; renderModels() }
+        })
+        modelsPanel.addView(text("Au prochain chargement, le mode réduit limite le contexte à 2 048 tokens, compresse le cache K et évite le réagencement des poids. Un gros fichier peut ralentir le téléphone. La RAM reste nécessaire.", 13f))
+        modelsPanel.addView(SwitchMaterial(this).apply {
+            text = "Décharger après 2 min en arrière-plan"
+            isChecked = model.autoUnload
+            setOnCheckedChangeListener { _, checked -> model.autoUnload = checked }
+        })
+        if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") {
+            model.unloadModel()
+        }.apply { isEnabled = !busy })
+        val installed = model.models.installed()
+        val sources = (model.localModels.linked() + installed.map { ModelSource.owned(it) })
+            .sortedByDescending(model::lastUsed)
         val updates = model.models.updates
+        val managed = ModelRepository.catalogue.mapNotNull { entry ->
+            updates.current(entry)?.let { it.name to entry }
+        }.toMap()
+        fun size(bytes: Long) = "%.2f Gio".format(bytes / 1073741824.0)
+        val partial = model.models.incompleteBytes()
+        modelsPanel.addView(text("Sur ce téléphone", 18f, true))
+        modelsPanel.addView(text("Copies privées · ${size(installed.sumOf { it.length() })}   /   Liens · ${sources.count { it.uri != null }}", 13f))
+        if (partial > 0) modelsPanel.addView(button("Effacer les transferts incomplets · ${size(partial)}") {
+            MaterialAlertDialogBuilder(this).setTitle("Abandonner les téléchargements interrompus ?")
+                .setMessage("Les modèles terminés et les fichiers liés seront conservés.")
+                .setNegativeButton("Annuler", null).setPositiveButton("Effacer") { _, _ -> model.clearPartials() }.show()
+        }.apply { isEnabled = !busy })
+        if (sources.isEmpty()) modelsPanel.addView(text("Aucun modèle lié ou téléchargé.", 14f))
+        sources.forEach { file ->
+            val linked = file.uri != null
+            val loaded = model.loaded(file)
+            val fits = MemoryPolicy.fits(profile, file.bytes, compact)
+            val options = MemoryPolicy.options(profile, file.bytes, model.performanceMode, compact)
+            val contents = column()
+            val entry = if (linked) null else managed[file.name]
+            contents.addView(text(entry?.title ?: file.nameWithoutExtension, 16f, true))
+            val origin = if (linked) "Lien · sans copie" else if (entry != null) "Version suivie" else "Copie privée"
+            contents.addView(text("$origin · ${size(file.bytes)}" + if (loaded) " · chargé" else if (model.lastUsed(file)) " · dernier utilisé" else "", 13f))
+            if (entry != null) contents.addView(text(file.name, 12f))
+            if (!fits && !loaded) contents.addView(text("Marge mémoire faible. Décharge le modèle actif ou essaie RAM réduite.", 13f))
+            else if (!loaded) contents.addView(text("Contexte prévu · ${options.contextSize} tokens", 12f))
+            val controls = row()
+            controls.addView(button(if (loaded || model.lastUsed(file)) "Recharger" else "Charger") {
+                model.loadModel(file)
+                tabs.getTabAt(0)?.select()
+            }.apply { isEnabled = !busy })
+            if (linked) controls.addView(button("Délier") {
+                model.forget(file)
+                renderModels()
+            }.apply { isEnabled = !busy && !loaded })
+            else controls.addView(button("Supprimer") {
+                MaterialAlertDialogBuilder(this).setTitle("Supprimer la copie privée ?").setMessage(file.name)
+                    .setNegativeButton("Annuler", null).setPositiveButton("Supprimer") { _, _ ->
+                        if (!model.loaded(file) && !model.state.value.busy && file.privateFile?.delete() == true) renderModels()
+                        else showError("Impossible de supprimer ce modèle.")
+                    }.show()
+            }.apply { isEnabled = !busy && !loaded })
+            contents.addView(controls)
+            modelsPanel.addView(card(contents))
+        }
+        modelsPanel.addView(button("Comparer les modèles sur ce téléphone") {
+            val selected = BooleanArray(sources.size)
+            val names = sources.map { it.name + if (it.uri == null) " · privé" else " · lien" }.toTypedArray()
+            MaterialAlertDialogBuilder(this).setTitle("Choisis 1 à 3 modèles · CPU")
+                .setMultiChoiceItems(names, selected) { _, i, checked -> selected[i] = checked }
+                .setNegativeButton("Annuler", null).setPositiveButton("Tester") { _, _ ->
+                    val chosen = sources.filterIndexed { index, _ -> selected[index] }
+                    if (chosen.size in 1..3) model.compareModels(chosen) else showError("Sélectionne 1 à 3 modèles.")
+                }.show()
+        }.apply { isEnabled = !busy && sources.isNotEmpty() })
+        modelsPanel.addView(text("Le test décharge le modèle actif, puis mesure chaque modèle séparément. PSS = mémoire du processus. La variation de batterie concerne tout le téléphone.", 13f))
+        if (model.comparison.isNotEmpty()) modelsPanel.addView(text(model.comparison, 14f))
+        modelsPanel.addView(button("Importer un fichier GGUF") { importPicker.launch(arrayOf("*/*")) }.apply { isEnabled = !busy })
+        modelsPanel.addView(text("L’import crée une copie privée. Utilise-le si le fournisseur refuse l’accès direct.", 13f))
         modelsPanel.addView(SwitchMaterial(this).apply {
             text = "Mises à jour automatiques"
             isChecked = updates.enabled
@@ -342,33 +426,6 @@ class MainActivity : AppCompatActivity() {
                 .setMessage("Les nouvelles versions seront téléchargées sur le réseau actuel. Plusieurs Go peuvent être nécessaires.")
                 .setNegativeButton("Annuler", null).setPositiveButton("Actualiser") { _, _ -> model.updateModels() }.show()
         }.apply { isEnabled = !model.state.value.busy })
-        modelsPanel.addView(text("Modèles installés", 18f, true))
-        val managed = ModelRepository.catalogue.mapNotNull { entry ->
-            updates.current(entry)?.let { it.name to entry }
-        }.toMap()
-        val installed = model.models.installed()
-        if (installed.isEmpty()) modelsPanel.addView(text("Aucun modèle pour l’instant. Importe un GGUF ou choisis un modèle vérifié ci-dessous.", 14f))
-        installed.forEach { file ->
-            val advice = profile.adviseModel(file.length(), model.performanceMode)
-            val contents = column()
-            contents.addView(text(managed[file.name]?.let { "${it.title} · version suivie" } ?: file.nameWithoutExtension, 16f, true))
-            if (file.name in managed) contents.addView(text(file.name, 12f))
-            contents.addView(text("${advice.fit.label} · ${"%.2f".format(file.length() / (1024.0 * 1024 * 1024))} Go · contexte ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}", 13f))
-            contents.addView(text(advice.detail, 12f))
-            val controls = row()
-            val loaded = model.state.value.modelName == file.nameWithoutExtension
-            controls.addView(button(if (loaded) "Chargé" else "Charger") { model.loadModel(file); tabs.getTabAt(0)?.select() }.apply {
-                isEnabled = !model.state.value.busy && !loaded && advice.fit != ModelFit.AVOID
-            })
-            controls.addView(button("Supprimer") {
-                MaterialAlertDialogBuilder(this).setTitle("Supprimer ce modèle ?").setMessage(file.name)
-                    .setNegativeButton("Annuler", null).setPositiveButton("Supprimer") { _, _ ->
-                        if (file.delete()) renderModels() else showError("Impossible de supprimer ce modèle.")
-                    }.show()
-            }.apply { isEnabled = !model.state.value.busy && !loaded })
-            contents.addView(controls); modelsPanel.addView(card(contents))
-        }
-        if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") { model.unloadModel() }.apply { isEnabled = !model.state.value.busy })
         modelsPanel.addView(text("Catalogue vérifié", 18f, true))
         modelsPanel.addView(text("${ModelRepository.catalogue.size} modèles · GGUF texte · empreinte SHA-256 contrôlée à l’installation. La compatibilité réelle dépend du pilote et de la mémoire.", 13f))
         val priority = listOf("qwen3.5-4b-q4_k_m", "gemma-4-e2b-it-q4_k_m", "qwen3.5-2b-q4_k_m")
@@ -377,18 +434,20 @@ class MainActivity : AppCompatActivity() {
             .sortedWith(compareBy<Pair<ModelEntry, ModelAdvice>> { it.second.fit.ordinal }.thenBy { priority.indexOf(it.first.id).let { i -> if (i < 0) 99 else i } }.thenBy { it.first.sizeBytes })
             .forEach { (entry, advice) ->
                 val alreadyInstalled = managed.values.any { it.id == entry.id }
+                val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
+                val canFit = MemoryPolicy.fits(profile, entry.sizeBytes, compact)
                 val contents = column()
-                contents.addView(text("${entry.title} · ${advice.fit.label}", 17f, true))
+                contents.addView(text("${entry.title} · ${if (compact && canFit) "CPU compact" else advice.fit.label}", 17f, true))
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
-                contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
+                if (!compact) contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
-                controls.addView(button(if (alreadyInstalled) "Déjà installé" else if (advice.fit == ModelFit.AVOID) "Mémoire insuffisante" else "Télécharger") {
+                controls.addView(button(if (alreadyInstalled) "Déjà installé" else if (matchingLink) "Déjà lié" else if (!canFit) "RAM insuffisante" else "Télécharger") {
                     MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
                         .setMessage("Le téléchargement utilise Internet et ${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio de stockage environ. Consulte la licence du modèle avant utilisation.")
                         .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
-                }.apply { isEnabled = !model.state.value.busy && !alreadyInstalled && advice.fit != ModelFit.AVOID })
+                }.apply { isEnabled = !model.state.value.busy && !alreadyInstalled && !matchingLink && canFit })
                 controls.addView(button("Source") { openLink(entry.licenseUrl) })
                 contents.addView(controls); modelsPanel.addView(card(contents))
             }
@@ -710,6 +769,16 @@ class MainActivity : AppCompatActivity() {
         outState.putInt("tab", selectedTab)
         outState.putString("draft", input.text?.toString().orEmpty())
         pendingSave?.let { outState.putString("pendingPath", it.file.absolutePath); outState.putString("pendingMime", it.mimeType); outState.putString("pendingName", it.displayName) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        model.background(false)
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) model.background(true)
+        super.onStop()
     }
 
     override fun onDestroy() {
