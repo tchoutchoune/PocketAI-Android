@@ -18,6 +18,7 @@ static llama_vocab fake_vocab;
 static int contexts_alive = 0, models_alive = 0, synchronizations = 0;
 static bool fail_gpu = false, fail_output = false, fail_all = false, fail_replay = false;
 static bool cancel_on_failure = false, nan_logits = false;
+static uint32_t max_ubatch = 256;
 static bool fail_prefill = false;
 static std::vector<std::pair<int, bool>> loads;
 
@@ -46,6 +47,8 @@ llama_token llama_vocab_bos(const llama_vocab *) { return 0; }
 llama_token llama_vocab_eos(const llama_vocab *) { return 1; }
 llama_context *llama_init_from_model(llama_model *m, llama_context_params params) {
     if (m->cpu_output) assert(!params.op_offload);
+    assert(params.n_ubatch > 0 && params.n_ubatch <= params.n_batch);
+    if (params.n_ubatch > max_ubatch) return nullptr;
     ++contexts_alive;
     return new llama_context{m, params.n_ctx, params.n_batch, {}};
 }
@@ -122,6 +125,18 @@ static void prefix() {
     budget.start(20); budget.consume();
 }
 int main() {
+    reset(); max_ubatch = 64; prepare();
+    assert(active_ubatch == 64 && loads.size() == 1);
+    assert(llama_n_ctx(context) == 2048 && llama_n_batch(context) == 256);
+    const llama_token *storage = nullptr;
+    for (int i = 0; i < 1800; ++i) {
+        assert(decode_main({7}, true, "generation") == 0);
+        ++position;
+        if (i == 0) storage = resident_tokens.data();
+        if (storage) assert(resident_tokens.data() == storage);
+    }
+    assert(resident_tokens == context->kv);
+    max_ubatch = 256;
     reset();
     free_model();
     options.prefer_cpu_output = true;

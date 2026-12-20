@@ -51,21 +51,35 @@ inline std::vector<int> thread_candidates(int maximum) {
     return result;
 }
 
-// Complete UTF-8 prefixes only; an unfinished multibyte token waits for the next token.
-inline bool complete_utf8(const std::string &text) {
-    for (size_t i = 0; i < text.size();) {
-        const auto first = static_cast<unsigned char>(text[i]);
-        size_t count = first < 0x80 ? 1 : first >= 0xC2 && first <= 0xDF ? 2 :
-                       first >= 0xE0 && first <= 0xEF ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
-        if (!count || i + count > text.size()) return false;
-        for (size_t j = 1; j < count; ++j)
-            if ((static_cast<unsigned char>(text[i + j]) & 0xC0) != 0x80) return false;
-        const auto second = count > 1 ? static_cast<unsigned char>(text[i + 1]) : 0;
-        if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0) ||
-            (first == 0xF0 && second < 0x90) || (first == 0xF4 && second >= 0x90)) return false;
+// Emit every complete scalar immediately. Only an incomplete suffix (<=3 bytes)
+// can remain pending. A malformed sequence triggers the Kotlin health guard.
+inline std::string drain_utf8(std::string &pending) {
+    size_t i = 0;
+    while (i < pending.size()) {
+        const auto first = static_cast<unsigned char>(pending[i]);
+        const size_t count = first < 0x80 ? 1 : first >= 0xC2 && first <= 0xDF ? 2 :
+                             first >= 0xE0 && first <= 0xEF ? 3 : first >= 0xF0 && first <= 0xF4 ? 4 : 0;
+        bool valid = count != 0;
+        for (size_t j = 1; j < count && i+j < pending.size(); ++j) {
+            const auto c = static_cast<unsigned char>(pending[i+j]);
+            if ((c & 0xC0) != 0x80 || (j == 1 && (
+                (first == 0xE0 && c < 0xA0) || (first == 0xED && c >= 0xA0) ||
+                (first == 0xF0 && c < 0x90) || (first == 0xF4 && c >= 0x90)))) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            auto out = pending.substr(0, i);
+            pending.clear();
+            return out + "\xEF\xBF\xBD";
+        }
+        if (pending.size() - i < count) break;
         i += count;
     }
-    return true;
+    auto out = pending.substr(0, i);
+    pending.erase(0, i);
+    return out;
 }
 
 inline std::vector<uint16_t> utf8_to_utf16(const std::string &text) {

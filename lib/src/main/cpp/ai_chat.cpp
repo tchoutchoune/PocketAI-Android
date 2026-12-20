@@ -276,12 +276,13 @@ bool probe_logits(llama_context *candidate) {
     }
 }
 
+uint32_t active_ubatch = 0;
 llama_context *new_context(int requested = 0) {
     auto params = llama_context_default_params();
     const int trained = llama_model_n_ctx_train(model);
     params.n_ctx = std::min(requested ? requested : options.context, trained > 0 ? trained : options.context);
     params.n_batch = std::min(options.batch, static_cast<int>(params.n_ctx));
-    params.n_ubatch = params.n_batch;
+    params.n_ubatch = active_ubatch ? std::min(active_ubatch, params.n_batch) : params.n_batch;
     active_threads = std::max(1, std::min(options.threads, thread_limit.load(std::memory_order_relaxed)));
     params.n_threads = params.n_threads_batch = active_threads;
     params.offload_kqv = gpu_layers > 0;
@@ -338,7 +339,9 @@ bool recover_context(const llama_tokens &retry_tokens, bool logits, const char *
 
 int decode_main(const llama_tokens &tokens, bool logits, const char *phase) {
     if (cancelled.load()) return 2;
-    resident_tokens.reserve(resident_tokens.size() + tokens.size());
+    // Reserve once per context, including after a replay. Avoid copying the
+    // entire history for each token, while keeping allocation before decode.
+    resident_tokens.reserve(llama_n_ctx(context));
     apply_threads();
     const int result = checked_decode(context, batch->make(tokens.data(), tokens.size(), position, logits), logits, phase);
     if (result == 0) {
@@ -548,8 +551,17 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
 
 namespace {
 bool try_context(int requested) {
-    try { context = new_context(requested); }
-    catch (...) { context = nullptr; }
+    // Keep logical batch size (and replay boundaries) stable. On allocation
+    // failure, try smaller physical microbatches before reloading the model.
+    active_ubatch = std::min(requested, options.batch);
+    do {
+        if (cancelled.load()) return false;
+        try { context = new_context(requested); }
+        catch (...) { context = nullptr; }
+        if (context || active_ubatch <= 64) break;
+        decode_diagnostics.failure("context", gpu_layers, "allocation failed ubatch=" + std::to_string(active_ubatch));
+        active_ubatch = std::max(64u, active_ubatch / 2);
+    } while (true);
     if (!context) {
         decode_diagnostics.failure("context", gpu_layers, "allocation failed");
         return false;
@@ -844,7 +856,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(JNIEnv *env, 
             throw_io(env, "This model cannot slide its context; reset the conversation"); return nullptr;
         }
         apply_threads();
-        sampled_tokens.reserve(sampled_tokens.size() + 1);
+        sampled_tokens.reserve(budget.limit);
         const auto token = common_sampler_sample(sampler, context, -1);
         if (decode_main({token}, true, "generation")) {
             context_dirty = true;
@@ -858,18 +870,9 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(JNIEnv *env, 
         if (llama_vocab_is_eog(llama_model_get_vocab(model), token)) { generation_eog = true; finish_generation(); return nullptr; }
         budget.consume();
         cached_bytes += common_token_to_piece(context, token);
-        if (pocketai::complete_utf8(cached_bytes)) {
-            assistant_text += cached_bytes;
-            const auto result = android_text(env, cached_bytes);
-            cached_bytes.clear();
-            return result;
-        }
-        if (cached_bytes.size() > 8) {
-            cached_bytes.clear();
-            assistant_text += "\xEF\xBF\xBD";
-            return android_text(env, "\xEF\xBF\xBD");
-        }
-        return android_text(env, "");
+        const auto piece = pocketai::drain_utf8(cached_bytes);
+        assistant_text += piece;
+        return android_text(env, piece);
     } catch (...) {
         context_dirty = true;
         finish_generation();
@@ -892,7 +895,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeDiagnostics(JNIEnv *env, 
     out << "Threads: " << active_threads << " / " << options.threads << "; thermal/preferred limit: " << thread_limit.load()
         << "; auto-tuned: " << (tuned_thread_choice ? std::to_string(tuned_thread_choice) : "not run") << '\n';
     out << "Context: " << (context ? llama_n_ctx(context) : options.context) << " / requested " << options.context
-        << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; temperature: " << options.temperature << '\n';
+        << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; ubatch: " << active_ubatch << "; temperature: " << options.temperature << '\n';
     out << "Generated: " << budget.produced << " / " << budget.limit << "; context shifts: " << shifts
         << "; turn evictions: " << turn_evictions << "; resident turns: " << turns.size() << '\n';
     const int64_t duration = generation_start ? (generation_end ? generation_end : ggml_time_us()) - generation_start : 0;

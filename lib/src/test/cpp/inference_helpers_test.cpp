@@ -31,15 +31,26 @@ int main() {
     assert((pocketai::thread_candidates(1) == std::vector<int>{1}));
 
     const std::string emoji = "\xF0\x9F\x98\x80";
-    assert(pocketai::complete_utf8(emoji));
-    assert(!pocketai::complete_utf8(emoji.substr(0, 3)));
-    assert(!pocketai::complete_utf8("\xED\xA0\x80"));
-    assert(!pocketai::complete_utf8("\xC0\x80"));
-    assert(!pocketai::complete_utf8("\xF4\x90\x80\x80"));
+    const std::string sample = "déjà " + emoji + "漢字 " + emoji;
+    for (size_t split = 0; split <= sample.size(); ++split) {
+        auto pending = sample.substr(0, split);
+        auto first = pocketai::drain_utf8(pending);
+        assert(pending.size() <= 3 && first + pending == sample.substr(0, split));
+        pending += sample.substr(split);
+        assert(first + pocketai::drain_utf8(pending) == sample);
+        assert(pending.empty());
+    }
+    auto pending = "long valid prefix" + emoji.substr(0, 2);
+    assert(pocketai::drain_utf8(pending) == "long valid prefix" && pending.size() == 2);
+    for (std::string invalid : {"\xED\xA0", "\xC0\x80", "\xF4\x90", "\xF0!", "\x80"}) {
+        assert(pocketai::drain_utf8(invalid) == "\xEF\xBF\xBD");
+        assert(invalid.empty());
+    }
     const auto utf16 = pocketai::utf8_to_utf16(emoji);
     assert(utf16.size() == 2 && utf16[0] == 0xD83D && utf16[1] == 0xDE00);
     assert(pocketai::utf8_to_utf16("\xC3\xA9")[0] == 0xE9);
     const std::string with_zero("a\0b", 3);
-    assert(pocketai::complete_utf8(with_zero));
+    auto bytes = with_zero;
+    assert(pocketai::drain_utf8(bytes) == with_zero);
     assert(pocketai::utf8_to_utf16(with_zero).size() == 3);
 }
