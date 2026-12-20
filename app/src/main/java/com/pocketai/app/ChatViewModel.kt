@@ -302,10 +302,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activeFile = null
         update { it.copy(modelName = null, diagnostics = "") }
         try {
+            update { it.copy(status = "Libération de la mémoire PocketAI…") }
             inference.cleanUp()
-            val profile = HardwareProfile.detect(getApplication())
-            val plan = MemoryPolicy.plan(profile, file.bytes, performanceMode, compactMode)
-                ?: error("Mémoire insuffisante, même en mode compact. Ferme les autres applications ou choisis un GGUF plus léger.")
+            var profile = HardwareProfile.detect(getApplication())
+            var samples = 0
+            val plan = MemoryPolicy.planAfterRelease(file.bytes, performanceMode, compactMode,
+                sample = {
+                    if (samples++ > 0) profile = HardwareProfile.detect(getApplication())
+                    profile
+                },
+                settle = { kotlinx.coroutines.delay(200L) },
+            ) ?: error("PocketAI a libéré son modèle et ses caches, mais la RAM reste insuffisante. Choisis un GGUF plus léger ou libère de la RAM sur le téléphone.")
+            logs.event("memory_preflight samples=$samples available_mib=${profile.availableRamBytes / 1048576} compact=${plan.options.compact} automatic=${plan.automaticCompact}")
             val recommendedOptions = plan.options
             if (plan.automaticCompact) update { it.copy(status = "Grand modèle · chargement CPU compact…") }
             val learnedProfile = learnedBackendProfile(file)
@@ -473,9 +481,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unloadModel() = task("Libération de la mémoire…") {
         activeFile = null
+        needsHistoryRestore = true
         update { it.copy(modelName = null, diagnostics = "") }
         engine?.cleanUp()
-        update { it.copy(status = "Modèle déchargé") }
+        update { it.copy(status = "Modèle et caches libérés · fichiers conservés") }
     }
 
     fun retunePerformance() {

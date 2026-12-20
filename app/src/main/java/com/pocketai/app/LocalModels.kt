@@ -135,6 +135,23 @@ internal object MemoryPolicy {
             contextSize = minOf(recommended.contextSize, context), batchSize = minOf(recommended.batchSize, batch))
     }
 
+    // Called after unload/allocator purge. Android's RAM accounting is not
+    // synchronous with the cleanup. Wait only when extra headroom could matter.
+    suspend fun planAfterRelease(
+        bytes: Long, mode: String, forceCompact: Boolean,
+        sample: () -> HardwareProfile,
+        settle: suspend () -> Unit,
+    ): Plan? {
+        var current = plan(sample(), bytes, mode, forceCompact)
+        repeat(2) {
+            if (current?.automaticCompact == false) return current
+            settle()
+            current = plan(sample(), bytes, mode, forceCompact)
+        }
+        // Do not keep a fit from an earlier sample if memory pressure returned.
+        return current
+    }
+
     fun plan(profile: HardwareProfile, bytes: Long, mode: String, forceCompact: Boolean): Plan? {
         if (!forceCompact && fits(profile, bytes, false)) return Plan(options(profile, bytes, mode, false), false)
         if (fits(profile, bytes, true)) return Plan(options(profile, bytes, mode, true), !forceCompact)

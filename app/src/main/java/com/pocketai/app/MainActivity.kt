@@ -340,7 +340,7 @@ class MainActivity : AppCompatActivity() {
             isEnabled = !busy
             setOnCheckedChangeListener { _, checked -> model.compactMode = checked; renderModels() }
         })
-        modelsPanel.addView(text("PocketAI passe automatiquement en RAM réduite si le mode normal manque de marge. Ce mode ajuste le contexte, compresse le cache de conversation si compatible et lit les poids depuis le fichier. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
+        modelsPanel.addView(text("PocketAI libère d’abord le modèle actif et ses caches, puis mesure la RAM. Il passe en mode réduit si le mode normal manque de marge. Ce mode ajuste le contexte, compresse le cache de conversation si compatible et lit les poids depuis le fichier. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
         modelsPanel.addView(SwitchMaterial(this).apply {
             text = "Décharger après 2 min en arrière-plan"
             isChecked = model.autoUnload

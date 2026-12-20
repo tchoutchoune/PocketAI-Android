@@ -69,6 +69,9 @@ int main(int argc, char **) {
         std::cout << "CPU_READOUT " << (argc > 1 ? "compact" : "standard")
                   << " maxRSS_KiB=" << usage.ru_maxrss << std::endl << report << std::endl;
     }
-    free_model();
+    ENGINE(unload)(&env,nullptr);
+    if (model || context || model_stream || resident_tokens.capacity() || sampled_tokens.capacity() ||
+        messages.capacity() || turns.capacity()) return 9;
+    std::cout << "UNLOAD model, mapping, KV and retained session vectors released" << std::endl;
     llama_backend_free();
 }

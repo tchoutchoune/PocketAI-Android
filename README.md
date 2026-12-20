@@ -71,7 +71,10 @@ Les avis de licence du code natif et de l’adaptation du wrapper llama.cpp figu
 
 ### 4.5.1 Test : GGUF de grande taille
 
-PocketAI revérifie la mémoire Android après déchargement du modèle actif. Si le
+PocketAI libère le modèle actif, le cache de conversation et les pages natives
+inutilisées de son propre processus avant de revérifier la mémoire Android ;
+il laisse jusqu’à 400 ms à cette mesure si la marge est faible. Il ne ferme pas
+d’autres applications et ne supprime aucun fichier. Si le
 profil normal ne dispose pas d’une marge suffisante, il utilise automatiquement
 le profil CPU compact lorsque le budget le permet. Le réglage **Forcer la RAM
 réduite** applique ce profil également aux petits modèles. La taille du contexte

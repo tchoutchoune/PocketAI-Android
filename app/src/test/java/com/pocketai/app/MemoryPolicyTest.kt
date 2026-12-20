@@ -1,5 +1,6 @@
 package com.pocketai.app
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,6 +47,31 @@ class MemoryPolicyTest {
         assertNull(MemoryPolicy.plan(profile.copy(availableRamBytes = gib), gib, "cpu", true))
         assertNull(MemoryPolicy.plan(profile, Long.MAX_VALUE, "performance", true))
         assertNull(MemoryPolicy.plan(profile, 0, "cpu", false))
+    }
+
+    @Test fun retriesAfterReleaseAndUsesTheFreshSample() = runBlocking {
+        var calls = 0
+        var waits = 0
+        val plan = MemoryPolicy.planAfterRelease(fourB, "cpu", false,
+            sample = { if (calls++ == 0) profile.copy(lowMemory = true) else profile.copy(availableRamBytes = 5 * gib) },
+            settle = { waits++ },
+        )
+        assertEquals(2, calls)
+        assertEquals(1, waits)
+        assertFalse(requireNotNull(plan).options.compact)
+    }
+
+    @Test fun neverKeepsAnEarlierPlanIfPressureReturnsAndDoesNotWaitWhenReady() = runBlocking {
+        var calls = 0
+        val unsafe = MemoryPolicy.planAfterRelease(fourB, "cpu", false,
+            sample = { if (calls++ == 0) profile else profile.copy(lowMemory = true) },
+            settle = {},
+        )
+        assertNull(unsafe)
+        assertEquals(3, calls)
+        val ready = MemoryPolicy.planAfterRelease(gib, "cpu", false,
+            sample = { profile }, settle = { fail("Unexpected wait") })
+        assertNotNull(ready)
     }
 
     @Test fun biggerLocalModelCanBeConsideredWithoutUnlimitedOvercommit() {

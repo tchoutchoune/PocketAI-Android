@@ -1,6 +1,9 @@
 #include <android/log.h>
 #include <jni.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <malloc.h>
+#endif
 #include <cstdio>
 #include <algorithm>
 #include <atomic>
@@ -192,8 +195,15 @@ void free_model() {
     free_context();
     if (model) { llama_model_free(model); model = nullptr; }
     model_stream.reset();
-    model_path.clear();
-    system_prompt.clear();
+    // clear() alone retains capacity. A full unload drops all session buffers.
+    decltype(messages){}.swap(messages);
+    decltype(turns){}.swap(turns);
+    llama_tokens{}.swap(resident_tokens);
+    llama_tokens{}.swap(sampled_tokens);
+    std::string{}.swap(cached_bytes);
+    std::string{}.swap(assistant_text);
+    std::string{}.swap(model_path);
+    std::string{}.swap(system_prompt);
     gpu_layers = 0;
     output_on_cpu = false;
 }
@@ -1100,6 +1110,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_benchModel(JNIEnv *env, jobject
 extern "C" JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_unload(JNIEnv *, jobject) {
     free_model();
+#if defined(__ANDROID__) && defined(M_PURGE_ALL)
+    // Return unused pages from this process' native allocator only.
+    // Live Java objects, user files and other processes are untouched.
+    (void) mallopt(M_PURGE_ALL, 0);
+#endif
     log_event(ANDROID_LOG_INFO, "Model resources released");
 }
 
