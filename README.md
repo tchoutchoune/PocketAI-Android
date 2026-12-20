@@ -96,3 +96,10 @@ un GGUF Q4_K_M plus léger ou réduire la charge des autres applications. La
 4.5.1 Test a un identifiant Android indépendant de 4.5.0 Test : conserver
 l’ancienne appli et ses données ; les fichiers GGUF déjà placés dans un dossier
 partagé peuvent être reliés dans les deux versions sans refaire de copie.
+
+### 4.5.2 Test : traces mémoire sur Android
+
+La branche de validation ajoute des mesures avant/après libération et après
+chargement, ainsi que des sections Android compatibles Perfetto. Aucun SDK
+supplémentaire, aucun changement de moteur ni transmission de traces.
+Voir la [veille et le protocole de test](docs/VEILLE-ANDROID.md).

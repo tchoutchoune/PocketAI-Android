@@ -38,6 +38,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val artifacts = ArtifactStore(application)
     val logs = DiagnosticsLog(application)
     private val performance = PerformanceMonitor(application)
+    private val memoryTrace = PocketTrace()
+    private enum class MemoryPoint { BEFORE_RELEASE, AFTER_RELEASE, MODEL_READY, MANUAL_RELEASE }
+    private suspend fun sampleModelMemory(point: MemoryPoint, availableBytes: Long? = null) {
+        val sample = PocketMemorySample.readSelf()
+        memoryTrace.sample(sample, availableBytes)
+        withContext(Dispatchers.IO) {
+            logs.event("memory_snapshot point=${point.name} ${sample.journal()} available_kib=${availableBytes?.div(1024) ?: "na"}")
+        }
+    }
+
     private val tools = OnlineTools(settings, artifacts)
     private val conversations = ConversationStore(application)
     private val documentReader = LocalDocumentReader(application)
@@ -303,16 +313,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         update { it.copy(modelName = null, diagnostics = "") }
         try {
             update { it.copy(status = "Libération de la mémoire PocketAI…") }
-            inference.cleanUp()
+            sampleModelMemory(MemoryPoint.BEFORE_RELEASE)
+            memoryTrace.section(PocketTrace.Phase.RELEASE) { inference.cleanUp() }
             var profile = HardwareProfile.detect(getApplication())
             var samples = 0
-            val plan = MemoryPolicy.planAfterRelease(file.bytes, performanceMode, compactMode,
-                sample = {
-                    if (samples++ > 0) profile = HardwareProfile.detect(getApplication())
-                    profile
-                },
-                settle = { kotlinx.coroutines.delay(200L) },
-            ) ?: error("PocketAI a libéré son modèle et ses caches, mais la RAM reste insuffisante. Choisis un GGUF plus léger ou libère de la RAM sur le téléphone.")
+            val decision = memoryTrace.section(PocketTrace.Phase.RAM_CHECK) {
+                MemoryPolicy.planAfterRelease(file.bytes, performanceMode, compactMode,
+                    sample = {
+                        if (samples++ > 0) profile = HardwareProfile.detect(getApplication())
+                        profile
+                    },
+                    settle = { kotlinx.coroutines.delay(200L) },
+                )
+            }
+            sampleModelMemory(MemoryPoint.AFTER_RELEASE, profile.availableRamBytes)
+            val plan = decision ?: error("PocketAI a libéré son modèle et ses caches, mais la RAM reste insuffisante. Choisis un GGUF plus léger ou libère de la RAM sur le téléphone.")
             logs.event("memory_preflight samples=$samples available_mib=${profile.availableRamBytes / 1048576} compact=${plan.options.compact} automatic=${plan.automaticCompact}")
             val recommendedOptions = plan.options
             if (plan.automaticCompact) update { it.copy(status = "Grand modèle · chargement CPU compact…") }
@@ -333,7 +348,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             activeOptions = requestedOptions
             inference.configure(requestedOptions)
-            localModels.load(file, inference::loadModel)
+            memoryTrace.section(PocketTrace.Phase.MODEL_LOAD) {
+                localModels.load(file, inference::loadModel)
+            }
 
             val allocationInfo = inference.diagnostics()
             val allocationHealth = learnBackendCompatibility(file, allocationInfo)
@@ -400,6 +417,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 learnedProfileApplied -> " · réglage GPU mémorisé"
                 else -> ""
             }
+            sampleModelMemory(MemoryPoint.MODEL_READY)
             activeFile = file
             needsHistoryRestore = state.value.messages.isNotEmpty()
             logs.event("model_ready requested=$requestedOptions active=$activeOptions diagnostics=$info")
@@ -483,7 +501,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activeFile = null
         needsHistoryRestore = true
         update { it.copy(modelName = null, diagnostics = "") }
-        engine?.cleanUp()
+        memoryTrace.section(PocketTrace.Phase.RELEASE) { engine?.cleanUp() }
+        sampleModelMemory(MemoryPoint.MANUAL_RELEASE)
         update { it.copy(status = "Modèle et caches libérés · fichiers conservés") }
     }
 
