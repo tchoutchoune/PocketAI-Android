@@ -26,13 +26,17 @@ jobs:
       - name: Verify weights and check two turns per model
         shell: python
         run: |
-          import pathlib,re,subprocess
+          import pathlib,re,subprocess,os
           src=pathlib.Path('app/src/main/java/com/pocketai/app/ModelRepository.kt').read_text()
           items=re.findall(r'url = "(https://huggingface.co/(?:unsloth|Qwen)/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
           assert len(items)==13
           failed=[]
           for url,size,digest in items:
               name=url.split('/')[-1]
+              os.environ.pop('POCKETAI_BENCH',None)
+              if name in ['Qwen3.5-2B-Q8_0.gguf','Qwen3.5-4B-Q4_K_M.gguf','gemma-4-E2B-it-Q4_K_M.gguf']:
+                  os.environ['POCKETAI_BENCH']='1'
+                  print('MEASURE',name,flush=True)
               try:
                   subprocess.run(['curl','-fsSL','--max-time','190','--retry','1','-o','model.gguf',url],check=True)
                   assert pathlib.Path('model.gguf').stat().st_size==int(size)

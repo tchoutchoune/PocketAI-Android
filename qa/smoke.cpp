@@ -1,5 +1,6 @@
 #include "../lib/src/main/cpp/ai_chat.cpp"
 #include <iostream>
+#include <sys/resource.h>
 using Text = std::basic_string<jchar>;
 Text output;
 void *JNIEnv::FindClass(const char*) {return this;}
@@ -51,6 +52,15 @@ int main(int argc, char **) {
             return 6;
         }
         ++passed;
+    }
+    if (std::getenv("POCKETAI_BENCH")) {
+        auto results = ENGINE(benchModel)(&env,nullptr,128,32,1,2);
+        auto report = java_text(&env,results);
+        if (report.find("Generation:") == std::string::npos) return 7;
+        rusage usage{};
+        getrusage(RUSAGE_SELF,&usage);
+        std::cout << "CPU_READOUT " << (argc > 1 ? "compact" : "standard")
+                  << " maxRSS_KiB=" << usage.ru_maxrss << std::endl << report << std::endl;
     }
     free_model();
     llama_backend_free();
