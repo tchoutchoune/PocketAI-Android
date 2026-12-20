@@ -335,12 +335,12 @@ class MainActivity : AppCompatActivity() {
         }.apply { isEnabled = !busy })
         modelsPanel.addView(text("Un fichier se charge directement. Sélectionne plusieurs GGUF pour les ajouter à la liste sans les copier. Laisse les originaux en place pendant le calcul.", 13f))
         modelsPanel.addView(SwitchMaterial(this).apply {
-            text = "RAM réduite · CPU et stockage"
+            text = "Forcer la RAM réduite"
             isChecked = compact
             isEnabled = !busy
             setOnCheckedChangeListener { _, checked -> model.compactMode = checked; renderModels() }
         })
-        modelsPanel.addView(text("Au prochain chargement, le mode réduit limite le contexte à 2 048 tokens, compresse le cache K et évite le réagencement des poids. Un gros fichier peut ralentir le téléphone. La RAM reste nécessaire.", 13f))
+        modelsPanel.addView(text("PocketAI passe automatiquement en RAM réduite si le mode normal manque de marge. Ce mode ajuste le contexte, compresse le cache de conversation si compatible et lit les poids depuis le fichier. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
         modelsPanel.addView(SwitchMaterial(this).apply {
             text = "Décharger après 2 min en arrière-plan"
             isChecked = model.autoUnload
@@ -369,16 +369,17 @@ class MainActivity : AppCompatActivity() {
         sources.forEach { file ->
             val linked = file.uri != null
             val loaded = model.loaded(file)
-            val fits = MemoryPolicy.fits(profile, file.bytes, compact)
-            val options = MemoryPolicy.options(profile, file.bytes, model.performanceMode, compact)
+            val plan = MemoryPolicy.plan(profile, file.bytes, model.performanceMode, compact)
             val contents = column()
             val entry = if (linked) null else managed[file.name]
             contents.addView(text(entry?.title ?: file.nameWithoutExtension, 16f, true))
             val origin = if (linked) "Lien · sans copie" else if (entry != null) "Version suivie" else "Copie privée"
             contents.addView(text("$origin · ${size(file.bytes)}" + if (loaded) " · chargé" else if (model.lastUsed(file)) " · dernier utilisé" else "", 13f))
             if (entry != null) contents.addView(text(file.name, 12f))
-            if (!fits && !loaded) contents.addView(text("Marge mémoire faible. Décharge le modèle actif ou essaie RAM réduite.", 13f))
-            else if (!loaded) contents.addView(text("Contexte prévu · ${options.contextSize} tokens", 12f))
+            if (plan == null && !loaded) contents.addView(text("Marge mémoire faible. La RAM sera revérifiée au chargement.", 13f))
+            else if (plan != null && !loaded) contents.addView(text(
+                "Contexte prévu · ${plan.options.contextSize} tokens" +
+                    if (plan.options.compact) " · CPU compact${if (plan.automaticCompact) " auto" else ""}" else "", 12f))
             val controls = row()
             controls.addView(button(if (loaded || model.lastUsed(file)) "Recharger" else "Charger") {
                 model.loadModel(file)
@@ -435,12 +436,14 @@ class MainActivity : AppCompatActivity() {
             .forEach { (entry, advice) ->
                 val alreadyInstalled = managed.values.any { it.id == entry.id }
                 val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
-                val canFit = MemoryPolicy.fits(profile, entry.sizeBytes, compact)
+                val available = MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, compact)
+                val canFit = available != null
                 val contents = column()
-                contents.addView(text("${entry.title} · ${if (compact && canFit) "CPU compact" else advice.fit.label}", 17f, true))
+                contents.addView(text("${entry.title} · ${if (available?.options?.compact == true) "CPU compact" else advice.fit.label}", 17f, true))
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
-                if (!compact) contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
+                if (available?.options?.compact == true) contents.addView(text("Contexte compact prévu · ${available.options.contextSize} tokens.", 12f))
+                else contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
                 controls.addView(button(if (alreadyInstalled) "Déjà installé" else if (matchingLink) "Déjà lié" else if (!canFit) "RAM insuffisante" else "Télécharger") {

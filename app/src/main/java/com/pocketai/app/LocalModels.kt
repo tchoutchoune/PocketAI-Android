@@ -102,20 +102,42 @@ internal class LocalModels(context: Context) {
     }
 }
 
+
 internal object MemoryPolicy {
     private const val MIB = 1024L * 1024
+    private const val GIB = 1024L * MIB
+    data class Plan(val options: com.arm.aichat.InferenceOptions, val automaticCompact: Boolean)
+
     fun fits(profile: HardwareProfile, bytes: Long, compact: Boolean): Boolean {
-        if (bytes <= 0 || profile.availableRamBytes <= 0) return false
-        if (!compact) return bytes <= profile.availableRamBytes * 75 / 100
-        // Working-set guard for read-only file mappings. Android can reclaim
-        // clean weight pages, but the context, runtime and OS still need RAM.
-        return profile.availableRamBytes >= 1536 * MIB &&
-            bytes <= minOf(profile.totalRamBytes / 2, profile.availableRamBytes * 3 / 2, 8L * 1024 * MIB)
+        val available = profile.availableRamBytes
+        if (bytes <= 0 || available <= 0 || profile.totalRamBytes <= 0 || profile.lowMemory) return false
+        // MemoryInfo.threshold is Android's low-memory watermark, not free memory.
+        val reserve = maxOf(640 * MIB, profile.lowMemoryThresholdBytes.coerceAtLeast(0))
+        val afterReserve = (available - reserve).coerceAtLeast(0)
+        if (!compact) return bytes <= minOf(available / 4 * 3, afterReserve)
+        // mmap can reclaim clean weight pages. Limit overcommit: the working set,
+        // cache, and Android still share RAM. Don't mandate swap or private copies.
+        return available >= 1536 * MIB && afterReserve >= 768 * MIB &&
+            bytes <= minOf(profile.totalRamBytes / 5 * 3, available / 2 * 3, 8 * GIB, afterReserve + available / 2)
     }
 
-    fun options(profile: HardwareProfile, bytes: Long, mode: String, compact: Boolean) =
-        profile.recommend(bytes, mode).let {
-            if (!compact) it else it.copy(compact = true, gpuLayers = 0, preferCpuOutput = false,
-                contextSize = minOf(it.contextSize, 2048), batchSize = minOf(it.batchSize, 64))
+    fun options(profile: HardwareProfile, bytes: Long, mode: String, compact: Boolean): com.arm.aichat.InferenceOptions {
+        val recommended = profile.recommend(bytes, mode)
+        if (!compact) return recommended
+        val headroom = profile.availableRamBytes - bytes - maxOf(640 * MIB, profile.lowMemoryThresholdBytes.coerceAtLeast(0))
+        val (context, batch) = when {
+            headroom < 256 * MIB -> 512 to 32
+            headroom < 1024 * MIB -> 1024 to 32
+            headroom < 3 * GIB -> 2048 to 64
+            else -> 4096 to 64
         }
+        return recommended.copy(compact = true, gpuLayers = 0, preferCpuOutput = false,
+            contextSize = minOf(recommended.contextSize, context), batchSize = minOf(recommended.batchSize, batch))
+    }
+
+    fun plan(profile: HardwareProfile, bytes: Long, mode: String, forceCompact: Boolean): Plan? {
+        if (!forceCompact && fits(profile, bytes, false)) return Plan(options(profile, bytes, mode, false), false)
+        if (fits(profile, bytes, true)) return Plan(options(profile, bytes, mode, true), !forceCompact)
+        return null
+    }
 }

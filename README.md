@@ -68,3 +68,28 @@ Pour une chaîne Android/JDK existante, fournir `JAVA_HOME` et `ANDROID_HOME` ou
 La compilation et les tests logiciels ne remplacent pas la validation sur téléphone : **le fonctionnement du GPU, les gains de performance et les appels aux API payantes restent à vérifier sur un appareil réel avec les comptes concernés**.
 
 Les avis de licence du code natif et de l’adaptation du wrapper llama.cpp figurent dans [LICENSE](LICENSE) et [NOTICE](NOTICE). Les modèles et les fournisseurs conservent leurs propres licences et conditions.
+
+### 4.5.1 Test : GGUF de grande taille
+
+PocketAI revérifie la mémoire Android après déchargement du modèle actif. Si le
+profil normal ne dispose pas d’une marge suffisante, il utilise automatiquement
+le profil CPU compact lorsque le budget le permet. Le réglage **Forcer la RAM
+réduite** applique ce profil également aux petits modèles. La taille du contexte
+et le lot de traitement diminuent avec la marge disponible. Un modèle trop gros
+pour le budget ou un Android déjà en pression mémoire est refusé.
+
+Les libellés de contexte sont des estimations avant chargement. Le moteur valide
+le contexte et le cache réellement alloués ; en CPU compact il essaie K/V Q8_0,
+puis K Q8_0/V F16, puis F16 si nécessaire, avec sonde de préremplissage et de
+génération. Le Journal affiche le cache et le contexte effectivement retenus.
+Le chemin Vulkan hors profil compact et la protection CPU OnePlus existante sont
+inchangés.
+
+**Ouvrir des GGUF sans copie** réutilise le fichier d’origine grâce à une
+autorisation locale persistante. Un fichier lié doit rester disponible. Les
+pages du fichier peuvent être chargées par le système au besoin, mais ceci
+n’ajoute pas de RAM et ne garantit ni capacité ni débit. Sous pression, choisir
+un GGUF Q4_K_M plus léger ou réduire la charge des autres applications. La
+4.5.1 Test a un identifiant Android indépendant de 4.5.0 Test : conserver
+l’ancienne appli et ses données ; les fichiers GGUF déjà placés dans un dossier
+partagé peuvent être reliés dans les deux versions sans refaire de copie.

@@ -304,10 +304,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         try {
             inference.cleanUp()
             val profile = HardwareProfile.detect(getApplication())
-            require(MemoryPolicy.fits(profile, file.bytes, compactMode)) {
-                "Mémoire insuffisante. Ferme les autres applications, essaie le mode RAM réduite ou choisis un modèle plus petit."
-            }
-            val recommendedOptions = MemoryPolicy.options(profile, file.bytes, performanceMode, compactMode)
+            val plan = MemoryPolicy.plan(profile, file.bytes, performanceMode, compactMode)
+                ?: error("Mémoire insuffisante, même en mode compact. Ferme les autres applications ou choisis un GGUF plus léger.")
+            val recommendedOptions = plan.options
+            if (plan.automaticCompact) update { it.copy(status = "Grand modèle · chargement CPU compact…") }
             val learnedProfile = learnedBackendProfile(file)
             val requestedOptions = BackendHealthPolicy.applyLearnedProfile(
                 recommendedOptions,
@@ -334,7 +334,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ?: requestedOptions.contextSize
 
             var selectedThreads = requestedOptions.threads
-            val canTune = !compactMode && requestedOptions.threads > 1 &&
+            val canTune = !requestedOptions.compact && requestedOptions.threads > 1 &&
                 !profile.powerSave &&
                 profile.thermalStatus < PowerManager.THERMAL_STATUS_MODERATE &&
                 performanceMode != "eco"
@@ -399,7 +399,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             update {
                 it.copy(
                     modelName = file.nameWithoutExtension,
-                    status = "Prêt · $selectedThreads threads · ${"%.1f".format(finalContext / 1024.0)}K contexte · $backend$learnedNote",
+                    status = "Prêt${if (plan.automaticCompact) " · RAM réduite auto" else if (requestedOptions.compact) " · RAM réduite" else ""} · $selectedThreads threads · ${"%.1f".format(finalContext / 1024.0)}K contexte · $backend$learnedNote",
                     diagnostics = info,
                 )
             }
@@ -434,9 +434,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 break
             }
             try {
-                require(MemoryPolicy.fits(profile, source.bytes, compactMode)) { "RAM insuffisante" }
-                val options = MemoryPolicy.options(profile, source.bytes, "cpu", compactMode)
-                    .copy(temperature = 0f, contextSize = 1024, batchSize = if (compactMode) 64 else 128)
+                val fitted = MemoryPolicy.plan(profile, source.bytes, "cpu", compactMode)?.options
+                    ?: error("RAM insuffisante")
+                val options = fitted.copy(temperature = 0f, contextSize = minOf(1024, fitted.contextSize),
+                    batchSize = minOf(128, fitted.batchSize))
                 engine.configure(options)
                 engine.setThreadLimit(options.threads)
                 val before = charge()
@@ -457,7 +458,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val after = charge()
                 val consumption = if (battery?.isCharging == false && before > after && after > 0)
                     "Δ téléphone ${before-after} µAh" else "charge non mesurable"
-                reports.add("${source.name} · CPU ${options.threads} threads · ${if (compactMode) "compact" else "standard"}\n" +
+                reports.add("${source.name} · CPU ${options.threads} threads · ${if (options.compact) "compact" else "standard"}\n" +
                     "Chargement ${elapsed} ms · cohérence $correct/2 · PSS $pss Mio · $consumption\n$speed")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { reports.add("${source.name} · ${e.message ?: "Échec"}") }

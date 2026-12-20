@@ -17,6 +17,8 @@ data class HardwareProfile(
     val vulkanVersion: String?,
     val powerSave: Boolean,
     val thermalStatus: Int,
+    val lowMemory: Boolean = false,
+    val lowMemoryThresholdBytes: Long = 0,
 ) {
     val summary: String
         get() {
@@ -118,6 +120,8 @@ data class HardwareProfile(
                 vulkanVersion = version,
                 powerSave = power?.isPowerSaveMode == true,
                 thermalStatus = runCatching { power?.currentThermalStatus ?: 0 }.getOrDefault(0),
+                lowMemory = memory.lowMemory,
+                lowMemoryThresholdBytes = memory.threshold,
             )
         }
     }

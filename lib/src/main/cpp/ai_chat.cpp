@@ -327,10 +327,25 @@ bool probe_logits(llama_context *candidate) {
     }
 }
 
+enum class CacheProfile { native_default, q8_both, q8_keys, f16_both };
+CacheProfile active_cache = CacheProfile::native_default;
 uint32_t active_ubatch = 0;
+const char *cache_name(CacheProfile profile) {
+    switch (profile) {
+        case CacheProfile::q8_both: return "K Q8_0 / V Q8_0";
+        case CacheProfile::q8_keys: return "K Q8_0 / V F16";
+        case CacheProfile::f16_both: return "K F16 / V F16";
+        default: return "moteur par défaut";
+    }
+}
 llama_context *new_context(int requested = 0) {
     auto params = llama_context_default_params();
-    if (options.compact) params.type_k = GGML_TYPE_Q8_0;
+    if (active_cache == CacheProfile::q8_both || active_cache == CacheProfile::q8_keys) {
+        params.type_k = GGML_TYPE_Q8_0;
+        params.type_v = active_cache == CacheProfile::q8_both ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+    } else if (active_cache == CacheProfile::f16_both) {
+        params.type_k = params.type_v = GGML_TYPE_F16;
+    }
     const int trained = llama_model_n_ctx_train(model);
     params.n_ctx = std::min(requested ? requested : options.context, trained > 0 ? trained : options.context);
     params.n_batch = std::min(options.batch, static_cast<int>(params.n_ctx));
@@ -339,7 +354,7 @@ llama_context *new_context(int requested = 0) {
     params.n_threads = params.n_threads_batch = active_threads;
     params.offload_kqv = gpu_layers > 0;
     params.op_offload = gpu_layers > 0 && !output_on_cpu; // do not send CPU output weights back to Vulkan
-    params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    params.flash_attn_type = active_cache == CacheProfile::q8_both ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
     params.abort_callback = abort_decode;
     params.abort_callback_data = nullptr;
     params.no_perf = false;
@@ -570,7 +585,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_configureNative(JNIEnv *env, jo
     if (model || threads < 1 || threads > 32 || ctx < 512 || ctx > 32768 || bs < 32 || bs > 1024 || bs > ctx || layers < 0 || layers > 256 || !std::isfinite(temp) || temp < 0 || temp > 2) {
         throw_io(env, "Invalid inference configuration or model still loaded"); return;
     }
-    options = {threads, ctx, bs, layers, preferCpuOutput == JNI_TRUE, temp, compact == JNI_TRUE};
+    options = {threads, ctx, bs, compact == JNI_TRUE ? 0 : layers, compact != JNI_TRUE && preferCpuOutput == JNI_TRUE, temp, compact == JNI_TRUE};
     thread_limit.store(threads);
     active_threads = threads;
     fallback.clear();
@@ -651,27 +666,37 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
 
 namespace {
 bool try_context(int requested) {
-    // Keep logical batch size (and replay boundaries) stable. On allocation
-    // failure, try smaller physical microbatches before reloading the model.
-    active_ubatch = std::min(requested, options.batch);
-    do {
-        if (cancelled.load()) return false;
-        try { context = new_context(requested); }
-        catch (...) { context = nullptr; }
-        if (context || active_ubatch <= 64) break;
-        decode_diagnostics.failure("context", gpu_layers, "allocation failed ubatch=" + std::to_string(active_ubatch));
-        active_ubatch = std::max(64u, active_ubatch / 2);
-    } while (true);
-    if (!context) {
-        decode_diagnostics.failure("context", gpu_layers, "allocation failed");
-        return false;
+    // Test the conservative fallback profiles on a fresh context. A failed
+    // attention probe cannot leave partially initialized KV or a live buffer.
+    const std::vector<CacheProfile> profiles = options.compact
+        ? std::vector<CacheProfile>{CacheProfile::q8_both, CacheProfile::q8_keys, CacheProfile::f16_both}
+        : std::vector<CacheProfile>{CacheProfile::native_default};
+    const uint32_t minimum_ubatch = options.compact ? 32u : 64u;
+    for (const auto profile : profiles) {
+        active_cache = profile;
+        active_ubatch = std::min(requested, options.batch);
+        do {
+            if (cancelled.load()) return false;
+            try { context = new_context(requested); }
+            catch (...) { context = nullptr; }
+            if (context) {
+                if (probe_logits(context)) {
+                    if (options.compact && profile != CacheProfile::q8_both)
+                        note_fallback(std::string("compact KV compatibility: ") + cache_name(profile));
+                    return true;
+                }
+                if (gpu_layers > 0 && !cancelled.load()) ++gpu_probe_failures;
+                llama_free(context);
+                context = nullptr;
+                break;
+            }
+            decode_diagnostics.failure("context", gpu_layers, "allocation failed ubatch=" + std::to_string(active_ubatch));
+            if (active_ubatch <= minimum_ubatch) break;
+            active_ubatch = std::max(minimum_ubatch, active_ubatch / 2);
+        } while (true);
     }
-    if (!probe_logits(context)) {
-        if (gpu_layers > 0 && !cancelled.load()) ++gpu_probe_failures;
-        llama_free(context);
-        context = nullptr;
-    }
-    return context != nullptr;
+    active_cache = CacheProfile::native_default;
+    return false;
 }
 
 bool initialize_context_resources() {
@@ -1000,7 +1025,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeDiagnostics(JNIEnv *env, 
     out << "Context: " << (context ? llama_n_ctx(context) : options.context) << " / requested " << options.context
         << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; ubatch: " << active_ubatch << "; temperature: " << options.temperature << '\n';
     out << "Weights: mmap requested; source: " << (model_stream ? "descriptor" : "private")
-        << "; K cache: " << (options.compact ? "Q8_0" : "default") << '\n';
+        << "; KV cache: " << (context ? cache_name(active_cache) : "not allocated") << '\n';
     out << "Generated: " << budget.produced << " / " << budget.limit << "; context shifts: " << shifts
         << "; turn evictions: " << turn_evictions << "; resident turns: " << turns.size() << '\n';
     const int64_t duration = generation_start ? (generation_end ? generation_end : ggml_time_us()) - generation_start : 0;
