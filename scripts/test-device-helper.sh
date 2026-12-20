@@ -3,7 +3,7 @@ set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp "$(dirname "$0")/device-smoke.sh" "$tmp/DEVICE-SMOKE.sh"
-echo apk > "$tmp/PocketAI-4.4.0-engine-androidTest.apk"
+echo apk > "$tmp/PocketAI-4.4.1-engine-androidTest.apk"
 cat > "$tmp/adb" <<'MOCK'
 #!/usr/bin/env bash
 case "$*" in

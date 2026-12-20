@@ -21,6 +21,15 @@ internal class OutputHealthGuard {
         val visible = tail.filterNot(Char::isWhitespace)
         if (visible.length < MIN_SAMPLE) return null
 
+        // Observed Adreno failure: many unrelated symbols, digits and early
+        // ASCII capitals. Existing repeated-character checks cannot catch it.
+        val sample = tail.takeLast(64)
+        if (sample.length == 64 && sample.none(Char::isWhitespace) &&
+            sample.all { it.code in 33..72 } && sample.count(Char::isDigit) >= 10 &&
+            sample.count { it in 'A'..'H' } >= 6 &&
+            sample.count { !it.isLetterOrDigit() } >= 20 && sample.toSet().size >= 18
+        ) return "mixed_ascii_corruption"
+
         var previous: Char? = null
         var run = 0
         for (char in visible) {

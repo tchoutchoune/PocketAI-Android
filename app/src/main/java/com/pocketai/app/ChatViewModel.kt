@@ -339,9 +339,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
             val backend = health?.let(BackendHealthPolicy::statusLabel)
                 ?: if (finalGpuLayers > 0) "$finalGpuLayers couches GPU" else "CPU"
-            val learnedNote = if (learnedProfileApplied) " · profil GPU appris" else ""
+            val learnedNote = when {
+                HardwareProfile.requiresCpu(android.os.Build.MODEL) -> " · protection OnePlus"
+                learnedProfileApplied -> " · réglage GPU mémorisé"
+                else -> ""
+            }
             activeFile = file
-            needsHistoryRestore = true
+            needsHistoryRestore = state.value.messages.isNotEmpty()
             logs.event("model_ready requested=$requestedOptions active=$activeOptions diagnostics=$info")
             prefs.edit().putString("lastModel", file.name).apply()
             update {
@@ -502,6 +506,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun send(text: String, outputFileName: String? = null, outputMime: String = "text/plain") {
         val pendingAttachment = state.value.attachment
         if ((text.isBlank() && pendingAttachment == null) || state.value.busy) return
+        if (pendingAttachment == null && outputFileName == null) {
+            val answer = LocalDateAnswer.answer(text)
+            if (answer != null) {
+                task("Date locale…") {
+                    needsHistoryRestore = true
+                    update { s -> s.copy(status = "Date du téléphone · hors ligne",
+                        messages = s.messages + ChatMessage(content = text, isUser = true) +
+                            ChatMessage(content = answer, isUser = false)) }
+                }
+                return
+            }
+        }
         if (activeFile == null) {
             update { it.copy(error = "Choisis et charge un modèle dans l’onglet Modèles.") }
             return
@@ -553,9 +569,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeFile?.let { quarantineGpuForSemanticFailure(it, error.reasonCode) }
                 }
                 needsHistoryRestore = true
-                update { s -> s.copy(messages = s.messages.map {
-                    if (it.id == response.id) it.copy(content = buffer.toString(), isStreaming = false) else it
-                }) }
+                // Keep corrupted output out of saved history and future prompts.
+                update { s -> s.copy(messages = previousMessages) }
+                logs.event("generation_rejected reason=${error.reasonCode}")
                 throw IllegalStateException(
                     if (activeOptions.gpuLayers > 0) {
                         "PocketAI a stoppé une sortie GPU anormale. Ce modèle passera en CPU au prochain chargement automatique. " +

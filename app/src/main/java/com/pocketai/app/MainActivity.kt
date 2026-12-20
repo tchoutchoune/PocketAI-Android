@@ -273,7 +273,8 @@ class MainActivity : AppCompatActivity() {
             if (model.state.value.busy) model.stop() else {
                 val prompt = input.text?.toString()?.trim().orEmpty()
                 if (prompt.isNotEmpty() || model.state.value.attachment != null) {
-                    val ready = model.state.value.modelName != null
+                    val ready = model.state.value.modelName != null ||
+                        (model.state.value.attachment == null && LocalDateAnswer.answer(prompt) != null)
                     model.send(prompt)
                     if (ready) input.setText("")
                 }
@@ -322,6 +323,8 @@ class MainActivity : AppCompatActivity() {
         val profile = HardwareProfile.detect(this)
         modelsPanel.addView(text("Le bon modèle pour ton téléphone", 22f, true))
         modelsPanel.addView(text(profile.summary, 14f))
+        if (HardwareProfile.requiresCpu(android.os.Build.MODEL))
+            modelsPanel.addView(text("Protection OnePlus 15 active · calcul CPU uniquement, y compris en mode Performances.", 14f, true))
         modelsPanel.addView(text("PocketAI estime la marge mémoire avec la RAM réellement disponible. « Idéal » privilégie la fluidité ; « Exigeant » peut réduire automatiquement le contexte ou le GPU. Les fichiers restent sur ton téléphone.", 14f))
         modelsPanel.addView(button("Importer un fichier GGUF") { importPicker.launch(arrayOf("*/*")) }.apply { isEnabled = !model.state.value.busy })
         val updates = model.models.updates
@@ -440,7 +443,9 @@ class MainActivity : AppCompatActivity() {
                     toast("Profil appliqué au prochain chargement du modèle")
                 }.setNegativeButton("Fermer", null).show()
         })
-        settingsPanel.addView(text("PocketAI adapte le contexte à la RAM, cherche automatiquement le meilleur nombre de couches Vulkan et calibre les threads CPU sur le modèle chargé. Si un backend GPU échoue réellement, l’application mémorise automatiquement un plafond sûr pour ce modèle et cet appareil. Le mode Performances permet de forcer un nouveau test.", 14f))
+        settingsPanel.addView(text(if (HardwareProfile.requiresCpu(android.os.Build.MODEL))
+            "Vulkan désactivé sur ce téléphone après détection de réponses corrompues. Le profil Performances ajuste le CPU et le contexte."
+            else "PocketAI adapte le contexte à la RAM, cherche automatiquement le meilleur nombre de couches Vulkan et calibre les threads CPU sur le modèle chargé. Si un backend GPU échoue réellement, l’application mémorise automatiquement un plafond sûr pour ce modèle et cet appareil. Le mode Performances permet de forcer un nouveau test.", 14f))
         settingsPanel.addView(button("Réinitialiser l’adaptation GPU") {
             model.clearBackendLearning()
             toast("Le prochain chargement retestera le GPU en mode automatique.")

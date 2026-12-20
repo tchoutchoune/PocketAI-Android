@@ -60,6 +60,7 @@ data class HardwareProfile(
             else -> minOf(6, maxOf(bigCores, minOf(4, cpuCores)))
         }.coerceAtLeast(1)
         val gpuLayers = when {
+            requiresCpu(android.os.Build.MODEL) -> 0
             normalizedMode == "cpu" || eco || warm || vulkanVersion == null -> 0
             afterWeights < 1024 * MIB -> 0
             performant && afterWeights >= 2 * GIB -> 256 // "as many as the model/device can sustain"
@@ -83,6 +84,10 @@ data class HardwareProfile(
     companion object {
         private const val MIB = 1024L * 1024
         private const val GIB = 1024L * MIB
+
+        // On this device a Vulkan probe failed, then CPU output placement
+        // still produced corrupt text despite finite scores. Never reuse that path.
+        internal fun requiresCpu(model: String?) = model?.trim().equals("CPH2747", ignoreCase = true)
 
         fun detect(context: Context): HardwareProfile {
             val memory = ActivityManager.MemoryInfo()

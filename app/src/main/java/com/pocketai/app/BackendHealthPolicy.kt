@@ -101,7 +101,7 @@ internal object BackendHealthPolicy {
             health.runtimeRecoveries > 0 && health.activeGpuLayers == 0 -> "CPU · récupération automatique"
             health.runtimeRecoveries > 0 -> "Vulkan ${health.activeGpuLayers} couches$placement · récupération automatique"
             health.logitsProbeFailures > 0 && health.activeGpuLayers == 0 -> "CPU · Vulkan incompatible"
-            health.logitsProbeFailures > 0 -> "Vulkan ${health.activeGpuLayers} couches$placement · profil compatible appris"
+            health.logitsProbeFailures > 0 -> "Vulkan ${health.activeGpuLayers} couches$placement · repli GPU non vérifié"
             health.activeGpuLayers > 0 -> "Vulkan ${health.activeGpuLayers} couches$placement"
             else -> "CPU"
         }
