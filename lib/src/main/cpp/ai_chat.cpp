@@ -1,5 +1,7 @@
 #include <android/log.h>
 #include <jni.h>
+#include <unistd.h>
+#include <cstdio>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -28,6 +30,7 @@ struct Options {
     int gpu_layers = 0;
     bool prefer_cpu_output = false;
     float temperature = 0.6f;
+    bool compact = false;
 } options;
 llama_model *model = nullptr;
 llama_context *context = nullptr;
@@ -48,6 +51,18 @@ std::vector<TurnSpan> turns;
 llama_pos current_turn_start = -1;
 std::string system_prompt;
 std::string model_path;
+// The Android provider owns the original descriptor. Keep a separate handle
+// across backend reloads and release it only after freeing model mappings.
+std::unique_ptr<FILE, decltype(&std::fclose)> model_stream(nullptr, &std::fclose);
+bool attach_descriptor(int fd) {
+    if (fd < 0) return false;
+    int copy = dup(fd);
+    if (copy < 0) return false;
+    FILE *stream = fdopen(copy, "rb");
+    if (!stream) { close(copy); return false; }
+    model_stream.reset(stream);
+    return true;
+}
 std::string cached_bytes;
 std::string assistant_text;
 std::string fallback;
@@ -176,6 +191,7 @@ void free_context() {
 void free_model() {
     free_context();
     if (model) { llama_model_free(model); model = nullptr; }
+    model_stream.reset();
     model_path.clear();
     system_prompt.clear();
     gpu_layers = 0;
@@ -201,7 +217,14 @@ bool load_selected_model_layers(int layers, bool cpu_output = false) {
     params.progress_callback = load_progress;
     params.progress_callback_user_data = nullptr;
     ++gpu_load_attempts;
-    model = llama_model_load_from_file(model_path.c_str(), params);
+    params.load_mode = LLAMA_LOAD_MODE_MMAP;
+    if (options.compact) params.use_extra_bufts = false;
+    if (model_stream) {
+        if (fseek(model_stream.get(), 0, SEEK_SET) != 0) return false;
+        model = llama_model_load_from_file_ptr(model_stream.get(), params);
+    } else {
+        model = llama_model_load_from_file(model_path.c_str(), params);
+    }
     if (model) {
         gpu_layers = use_gpu ? std::min(layers, llama_model_n_layer(model) + 1) : 0;
         output_on_cpu = use_gpu && cpu_output;
@@ -307,6 +330,7 @@ bool probe_logits(llama_context *candidate) {
 uint32_t active_ubatch = 0;
 llama_context *new_context(int requested = 0) {
     auto params = llama_context_default_params();
+    if (options.compact) params.type_k = GGML_TYPE_Q8_0;
     const int trained = llama_model_n_ctx_train(model);
     params.n_ctx = std::min(requested ? requested : options.context, trained > 0 ? trained : options.context);
     params.n_batch = std::min(options.batch, static_cast<int>(params.n_ctx));
@@ -542,11 +566,11 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject, jstr
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_configureNative(JNIEnv *env, jobject, jint threads, jint ctx, jint bs, jint layers, jboolean preferCpuOutput, jfloat temp) {
+Java_com_arm_aichat_internal_InferenceEngineImpl_configureNative(JNIEnv *env, jobject, jint threads, jint ctx, jint bs, jint layers, jboolean preferCpuOutput, jfloat temp, jboolean compact) {
     if (model || threads < 1 || threads > 32 || ctx < 512 || ctx > 32768 || bs < 32 || bs > 1024 || bs > ctx || layers < 0 || layers > 256 || !std::isfinite(temp) || temp < 0 || temp > 2) {
         throw_io(env, "Invalid inference configuration or model still loaded"); return;
     }
-    options = {threads, ctx, bs, layers, preferCpuOutput == JNI_TRUE, temp};
+    options = {threads, ctx, bs, layers, preferCpuOutput == JNI_TRUE, temp, compact == JNI_TRUE};
     thread_limit.store(threads);
     active_threads = threads;
     fallback.clear();
@@ -573,6 +597,11 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstring path) {
     free_model();
     model_path = java_text(env, path);
+    if (model_path.rfind("fd:", 0) == 0) {
+        try {
+            if (!attach_descriptor(std::stoi(model_path.substr(3)))) return 1;
+        } catch (...) { return 1; }
+    }
     fallback.clear();
     gpu_load_attempts = 0;
     context_backoffs = 0;
@@ -970,6 +999,8 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeDiagnostics(JNIEnv *env, 
         << "; auto-tuned: " << (tuned_thread_choice ? std::to_string(tuned_thread_choice) : "not run") << '\n';
     out << "Context: " << (context ? llama_n_ctx(context) : options.context) << " / requested " << options.context
         << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; ubatch: " << active_ubatch << "; temperature: " << options.temperature << '\n';
+    out << "Weights: mmap requested; source: " << (model_stream ? "descriptor" : "private")
+        << "; K cache: " << (options.compact ? "Q8_0" : "default") << '\n';
     out << "Generated: " << budget.produced << " / " << budget.limit << "; context shifts: " << shifts
         << "; turn evictions: " << turn_evictions << "; resident turns: " << turns.size() << '\n';
     const int64_t duration = generation_start ? (generation_end ? generation_end : ggml_time_us()) - generation_start : 0;
@@ -991,7 +1022,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_benchModel(JNIEnv *env, jobject
     llama_context *bench_context = nullptr;
     std::unique_ptr<NativeBatch> bench_batch;
     try {
-        bench_context = new_context(context ? llama_n_ctx(context) : options.context);
+        bench_context = new_context(std::min<int>(context ? llama_n_ctx(context) : options.context, std::max(512, std::max(pp, tg) + HEADROOM)));
         if (!bench_context) return android_text(env, "Benchmark context allocation failed");
         if (pp > static_cast<int>(llama_n_ctx(bench_context)) - HEADROOM || tg > static_cast<int>(llama_n_ctx(bench_context)) - HEADROOM) {
             llama_free(bench_context);

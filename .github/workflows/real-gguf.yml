@@ -29,16 +29,18 @@ jobs:
           import pathlib,re,subprocess
           src=pathlib.Path('app/src/main/java/com/pocketai/app/ModelRepository.kt').read_text()
           items=re.findall(r'url = "(https://huggingface.co/(?:unsloth|Qwen)/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
-          assert len(items)==10
+          assert len(items)==13
           failed=[]
           for url,size,digest in items:
-              name=url.split('/')[4]
+              name=url.split('/')[-1]
               try:
                   subprocess.run(['curl','-fsSL','--max-time','190','--retry','1','-o','model.gguf',url],check=True)
                   assert pathlib.Path('model.gguf').stat().st_size==int(size)
                   subprocess.run(['sha256sum','-c','-'],input=digest+'  model.gguf\n',text=True,check=True)
                   subprocess.run(['build/smoke'],timeout=150,check=True)
                   print('VERIFIED',name,flush=True)
+                  subprocess.run(['build/smoke','compact'],timeout=150,check=True)
+                  print('COMPACT',name,flush=True)
               except Exception as e:
                   print('FAILED',name,str(e),flush=True)
                   failed.append(name)

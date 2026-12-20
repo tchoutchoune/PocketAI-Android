@@ -8,6 +8,7 @@ data class InferenceOptions(
     val gpuLayers: Int = 0,
     val preferCpuOutput: Boolean = false,
     val temperature: Float = 0.6f,
+    val compact: Boolean = false,
 ) {
     init {
         require(threads in 1..32) { "Threads must be between 1 and 32" }

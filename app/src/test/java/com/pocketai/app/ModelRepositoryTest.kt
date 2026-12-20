@@ -65,8 +65,8 @@ class ModelRepositoryTest {
     }
 
     @Test fun catalogueUsesPinnedOfficialWeightsAndChecksums() {
-        assertEquals(10, ModelRepository.catalogue.size)
-        assertEquals(10, ModelRepository.catalogue.map { it.id }.distinct().size)
+        assertEquals(13, ModelRepository.catalogue.size)
+        assertEquals(13, ModelRepository.catalogue.map { it.id }.distinct().size)
         ModelRepository.catalogue.forEach { entry ->
             assertTrue(PublishedModel.repo(entry).substringBefore("/") in setOf("Qwen", "unsloth"))
             assertTrue(Regex("/resolve/[0-9a-f]{40}/").containsMatchIn(entry.url))

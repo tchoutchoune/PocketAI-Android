@@ -39,6 +39,10 @@ llama_model *llama_model_load_from_file(const char *, llama_model_params params)
     ++models_alive;
     return new llama_model{params.n_gpu_layers, cpu};
 }
+llama_model *llama_model_load_from_file_ptr(FILE *fp, llama_model_params params) {
+    assert(fp && ftell(fp) == 0 && params.load_mode == LLAMA_LOAD_MODE_MMAP);
+    return llama_model_load_from_file("descriptor", params);
+}
 void llama_model_free(llama_model *value) { --models_alive; delete value; }
 int32_t llama_model_n_layer(const llama_model *) { return 36; }
 int32_t llama_model_n_ctx_train(const llama_model *) { return 4096; }
@@ -127,6 +131,14 @@ static void prefix() {
     budget.start(20); budget.consume();
 }
 int main() {
+    assert(!attach_descriptor(-1));
+    FILE *owned = tmpfile();
+    assert(owned && attach_descriptor(fileno(owned)));
+    fclose(owned);
+    assert(load_selected_model_layers(0));
+    assert(reload_model_layers(0));
+    free_model();
+    assert(!model_stream && models_alive == 0);
     gpu_description = "Qualcomm Adreno (TM) 840";
     reset(); prepare();
     assert(gpu_layers == 37 && gpu_probe_failures == 0 && context->kv.empty());

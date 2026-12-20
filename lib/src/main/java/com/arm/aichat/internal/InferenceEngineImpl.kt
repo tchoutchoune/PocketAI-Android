@@ -49,6 +49,7 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
         gpuLayers: Int,
         preferCpuOutput: Boolean,
         temperature: Float,
+        compact: Boolean,
     )
     private external fun load(modelPath: String): Int
     private external fun prepare(): Int
@@ -115,6 +116,7 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
                 options.gpuLayers,
                 options.preferCpuOutput,
                 options.temperature,
+                options.compact,
             )
             setThreadLimitNative(thermalThreadLimit)
             _state.value = InferenceEngine.State.Initialized
@@ -198,7 +200,7 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
             check(!closing && !destroyed) { "Inference engine is closing or has been destroyed" }
             check(!modelLoaded) { "Unload the current model first" }
             val file = File(pathToModel)
-            require(file.isFile && file.canRead()) { "The model file cannot be read" }
+            require(pathToModel.matches(Regex("fd:[0-9]+")) || (file.isFile && file.canRead())) { "The model file cannot be read" }
             startOperation()
             _state.value = InferenceEngine.State.LoadingModel
             try {

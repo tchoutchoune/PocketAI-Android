@@ -49,7 +49,7 @@ ADB=(adb)
 [[ -n "$SERIAL" ]] && ADB+=(-s "$SERIAL")
 
 if [[ -z "$APK" ]]; then
-    for candidate in         "$SCRIPT_DIR/PocketAI-4.4.1-engine-androidTest.apk"         "$SCRIPT_DIR/../out/PocketAI-4.4.1-engine-androidTest.apk"         "$SCRIPT_DIR/../lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk"; do
+    for candidate in         "$SCRIPT_DIR/PocketAI-4.5.0-engine-androidTest.apk"         "$SCRIPT_DIR/../out/PocketAI-4.5.0-engine-androidTest.apk"         "$SCRIPT_DIR/../lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk"; do
         if [[ -s "$candidate" ]]; then APK="$candidate"; break; fi
     done
 fi

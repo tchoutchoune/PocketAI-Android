@@ -10,8 +10,8 @@ android {
         applicationId = "com.pocketai.app"
         minSdk = 33
         targetSdk = 36
-        versionCode = 40401
-        versionName = "4.4.1"
+        versionCode = 40500
+        versionName = "4.5.0"
         resValue("string", "app_name", "PocketAI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
@@ -25,9 +25,9 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".integration.v441"
+            applicationIdSuffix = ".integration.v450"
             versionNameSuffix = "-integration-test"
-            resValue("string", "app_name", "PocketAI 4.4.1 Test")
+            resValue("string", "app_name", "PocketAI 4.5.0 Test")
         }
         release {
             isMinifyEnabled = true

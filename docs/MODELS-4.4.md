@@ -1,6 +1,6 @@
-# PocketAI 4.4 · Modèles locaux
+# PocketAI 4.5 · Modèles locaux
 
-La version de test utilise le paquet `com.pocketai.app.integration.v441`. Garde la 4.4.0 si elle contient des conversations ou des poids à conserver. Les espaces de stockage sont séparés.
+La version de test utilise le paquet `com.pocketai.app.integration.v450`. Garde la 4.4.0 si elle contient des conversations ou des poids à conserver. Les espaces de stockage sont séparés.
 
 ## Utilisation
 
