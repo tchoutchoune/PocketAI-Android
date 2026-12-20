@@ -19,6 +19,7 @@ static int contexts_alive = 0, models_alive = 0, synchronizations = 0;
 static bool fail_gpu = false, fail_output = false, fail_all = false, fail_replay = false;
 static bool cancel_on_failure = false, nan_logits = false;
 static uint32_t max_ubatch = 256;
+static bool corrupt_batch = false;
 static bool fail_prefill = false;
 static std::vector<std::pair<int, bool>> loads;
 
@@ -66,6 +67,7 @@ float *llama_get_logits_ith(llama_context *c, int32_t) {
 }
 int32_t llama_decode(llama_context *c, llama_batch input) {
     assert(input.n_tokens > 0 && uint32_t(input.n_tokens) <= c->batch_size);
+    c->values[1] = corrupt_batch && input.n_tokens == 4 && c->model->layers > 0 ? 50.f : 0.2f;
     const bool magic = input.token[0] == 99;
     const bool reject = (magic && (fail_all || (fail_gpu && c->model->layers > 0) ||
                           (fail_output && c->model->layers > 0 && !c->model->cpu_output))) ||
@@ -125,6 +127,15 @@ static void prefix() {
     budget.start(20); budget.consume();
 }
 int main() {
+    gpu_description = "Qualcomm Adreno (TM) 840";
+    reset(); prepare();
+    assert(gpu_layers == 37 && gpu_probe_failures == 0 && context->kv.empty());
+    reset(); corrupt_batch = true; prepare();
+    assert(gpu_layers == 0 && gpu_probe_failures > 0 && context->kv.empty());
+    assert(!decode_diagnostics.failures.empty());
+    assert(decode_diagnostics.failures.back().find("probe.consistency") != std::string::npos);
+    corrupt_batch = false;
+    gpu_description.clear();
     reset(); max_ubatch = 64; prepare();
     assert(active_ubatch == 64 && loads.size() == 1);
     assert(llama_n_ctx(context) == 2048 && llama_n_batch(context) == 256);

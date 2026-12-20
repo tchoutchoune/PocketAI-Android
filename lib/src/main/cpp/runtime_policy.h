@@ -44,6 +44,24 @@ inline bool valid_logits(const float *values, size_t count) {
     return finite;
 }
 
+// Compare softmax distributions, ignoring constant logit offsets. Reject only
+// gross disagreement (more than half the probability mass moved). This is
+// a conservative heuristic, not a certificate of model correctness.
+inline bool coherent_logits(const std::vector<float> &a, const float *b) {
+    if (!valid_logits(a.data(), a.size()) || !valid_logits(b, a.size())) return false;
+    const double ma = *std::max_element(a.begin(), a.end());
+    const double mb = *std::max_element(b, b + a.size());
+    double za = 0, zb = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        za += std::exp(a[i] - ma);
+        zb += std::exp(b[i] - mb);
+    }
+    double l1 = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+        l1 += std::abs(std::exp(a[i] - ma) / za - std::exp(b[i] - mb) / zb);
+    return l1 <= 1.0;
+}
+
 struct DecodeDiagnostics {
     bool has_code = false;
     int code = 0;

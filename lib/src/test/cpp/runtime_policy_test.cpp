@@ -8,6 +8,11 @@
 
 int main() {
     using namespace pocketai;
+    const float shifted[] = {101.f, 102.001f, -INFINITY};
+    assert(coherent_logits({1.f, 2.f, -INFINITY}, shifted));
+    assert(!coherent_logits({-20.f, -20.f, 20.f}, shifted));
+    assert(!coherent_logits({1.f, NAN, 0.f}, shifted));
+    assert(!coherent_logits({1.f, 0.f}, nullptr));
     // Full GPU fails, explicit CPU output succeeds: preserve all transformer layers.
     std::vector<BackendChoice> attempts;
     assert(try_fallbacks(37, false, [] { return false; }, [&](BackendChoice c) {

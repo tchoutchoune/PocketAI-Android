@@ -243,6 +243,29 @@ int checked_decode(llama_context *target, llama_batch input, bool logits, const 
     }
 }
 
+// On Adreno 840 a quantized Vulkan prefill may yield finite but wrong
+// scores. Compare identical tokens in batched and sequential execution.
+// Only synthetic tokens enter this probe and its KV state is always discarded.
+bool probe_adreno_batch(llama_context *candidate, NativeBatch &probe, llama_token bos) {
+    const int vocab_size = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    if (vocab_size <= 0 || cancelled.load()) return false;
+    const llama_token ids[] = {bos, 17 % vocab_size, 43 % vocab_size, 11 % vocab_size};
+    if (checked_decode(candidate, probe.make(ids, 4, 0, true), true, "probe.batched")) return false;
+    const auto scores = llama_get_logits_ith(candidate, -1);
+    if (!scores) return false;
+    const std::vector<float> reference(scores, scores + vocab_size);
+    llama_memory_clear(llama_get_memory(candidate), false);
+    for (int i = 0; i < 4; ++i) {
+        if (cancelled.load() || checked_decode(candidate, probe.make(ids + i, 1, i, true),
+                                               true, "probe.sequential")) return false;
+    }
+    if (!pocketai::coherent_logits(reference, llama_get_logits_ith(candidate, -1))) {
+        decode_diagnostics.failure("probe.consistency", gpu_layers, "batch vs sequential mismatch");
+        return false;
+    }
+    return true;
+}
+
 bool probe_logits(llama_context *candidate) {
     if (!candidate || !model) return false;
     try {
@@ -269,6 +292,11 @@ bool probe_logits(llama_context *candidate) {
         }
         llama_synchronize(candidate);
         llama_memory_clear(llama_get_memory(candidate), false);
+        if (ok && n >= 4 && gpu_layers > 0 && gpu_description.find("Adreno") != std::string::npos &&
+            gpu_description.find("840") != std::string::npos) {
+            ok = probe_adreno_batch(candidate, probe, token);
+            llama_memory_clear(llama_get_memory(candidate), false);
+        }
         return ok && !cancelled.load();
     } catch (...) {
         decode_diagnostics.failure("probe", gpu_layers, "allocation or native exception");

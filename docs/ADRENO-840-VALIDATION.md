@@ -4,6 +4,13 @@ Status: hardware validation required. Passing CI is not a Vulkan device certific
 
 ## What changed
 
+- On Adreno 840, the Vulkan probe compares a four-token batch against four
+  sequential decodes of the same synthetic tokens. A total variation distance
+  above 0.5 triggers fallback and a probe.consistency diagnostic. This heuristic
+  can miss errors shared by both paths. Confirm with real CPU and GPU answers.
+- On context allocation failure the engine halves the physical microbatch down
+  to 64 before retrying another backend. Inspect ubatch in diagnostics.
+
 - Output fallback uses explicit CPU buffer overrides for `output.*`, `output_norm.*`
   and tied `token_embd.*` weights/biases. Host operation offload is disabled in
   this mode so the output projection is not automatically sent back to Vulkan.
