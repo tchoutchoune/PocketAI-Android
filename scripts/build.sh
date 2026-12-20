@@ -16,6 +16,7 @@ if [[ ! "$TASK_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
     exit 1
 fi
 export POCKETAI_SOURCE_REVISION="$TASK_REVISION"
+bash scripts/test-device-helper.sh
 bash scripts/test-native.sh "$TASK_LLAMA_DIR"
 bash gradlew -PllamaCppDir="$TASK_LLAMA_DIR" -PvulkanToolsDir="$TASK_VULKAN_DIR" \
     :app:assembleDebug :app:testDebugUnitTest :lib:testDebugUnitTest :lib:assembleDebugAndroidTest \

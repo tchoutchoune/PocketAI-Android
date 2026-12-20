@@ -1,5 +1,6 @@
 package com.arm.aichat
 
+import android.os.Bundle
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.toList
@@ -97,7 +98,16 @@ class DeviceInferenceTest {
                 if (layers == 0) {
                     assertTrue(diagnostics, diagnostics.contains("Requested: CPU; active: CPU"))
                 } else {
-                    assertTrue(diagnostics, diagnostics.contains("Requested: Vulkan; active:"))
+                    val active = when {
+                        diagnostics.contains("Requested: Vulkan; active: Vulkan + CPU") -> "vulkan"
+                        diagnostics.contains("Requested: Vulkan; active: CPU") -> "cpu"
+                        else -> error("No active inference backend")
+                    }
+                    // Bind the result to this instrumentation invocation, even if
+                    // logcat contains a successful run from a previous installation.
+                    instrumentation.sendStatus(10, Bundle().apply {
+                        putString("pocketai_backend", active)
+                    })
                 }
 
                 // Diagnostics contain backend state only, never prompts/model paths.

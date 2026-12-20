@@ -49,7 +49,7 @@ ADB=(adb)
 [[ -n "$SERIAL" ]] && ADB+=(-s "$SERIAL")
 
 if [[ -z "$APK" ]]; then
-    for candidate in         "$SCRIPT_DIR/PocketAI-4.2.2-engine-androidTest.apk"         "$SCRIPT_DIR/../out/PocketAI-4.2.2-engine-androidTest.apk"         "$SCRIPT_DIR/../lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk"; do
+    for candidate in         "$SCRIPT_DIR/PocketAI-4.3.1-engine-androidTest.apk"         "$SCRIPT_DIR/../out/PocketAI-4.3.1-engine-androidTest.apk"         "$SCRIPT_DIR/../lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk"; do
         if [[ -s "$candidate" ]]; then APK="$candidate"; break; fi
     done
 fi
@@ -67,14 +67,14 @@ if [[ -n "$LOCAL_MODEL" ]]; then
     "${ADB[@]}" push "$LOCAL_MODEL" "$DEVICE_MODEL" >/dev/null
 fi
 
-if [[ "$DEVICE_MODEL" == *" "* ]]; then
-    echo "Model paths containing spaces are not supported by this helper. Use --local-model instead." >&2
+if [[ ! "$DEVICE_MODEL" =~ ^/[a-zA-Z0-9_./+-]+$ ]]; then
+    echo "Only simple absolute device paths are supported by this helper. Use --local-model instead." >&2
     exit 2
 fi
 
 # Verify readability as the test application UID. This prevents an Assume/skip from
 # being mistaken for a successful device validation.
-if ! "${ADB[@]}" shell run-as "$TEST_PACKAGE" sh -c "test -r '$DEVICE_MODEL'" >/dev/null 2>&1; then
+if ! "${ADB[@]}" shell run-as "$TEST_PACKAGE" test -r "$DEVICE_MODEL" >/dev/null 2>&1; then
     echo "The model is not readable by $TEST_PACKAGE: $DEVICE_MODEL" >&2
     echo "Use --local-model so the helper copies it into the test app's external files directory." >&2
     exit 3
@@ -89,14 +89,15 @@ STAMP=$(date +%Y%m%d-%H%M%S)
 REPORT="$OUT_DIR/device-validation-$STAMP.txt"
 LOGCAT="$OUT_DIR/device-logcat-$STAMP.txt"
 
-"${ADB[@]}" logcat -c || true
+START=$("${ADB[@]}" shell date "+%s" | tr -d '\r')
+[[ "$START" =~ ^[0-9]+$ ]] || exit 3
 echo "Running CPU + requested Vulkan semantic smoke test..."
 set +e
 "${ADB[@]}" shell am instrument -w -r     -e modelPath "$DEVICE_MODEL"     "$TEST_PACKAGE/$RUNNER" | tee "$REPORT"
 TEST_STATUS=${PIPESTATUS[0]}
 set -e
 
-"${ADB[@]}" logcat -d -v threadtime     -s PocketAI.DeviceTest:I PocketAI.Native:I AndroidRuntime:E '*:S' > "$LOGCAT" || true
+"${ADB[@]}" logcat -d -T "$START.000" -v threadtime     -s PocketAI.DeviceTest:I PocketAI.Native:I AndroidRuntime:E '*:S' > "$LOGCAT" || true
 
 if (( TEST_STATUS != 0 )) || grep -Eq 'FAILURES|INSTRUMENTATION_FAILED|Process crashed' "$REPORT"; then
     echo "Device validation FAILED. See:"
@@ -105,14 +106,14 @@ if (( TEST_STATUS != 0 )) || grep -Eq 'FAILURES|INSTRUMENTATION_FAILED|Process c
     exit 1
 fi
 
-if ! grep -q 'OK (1 test)' "$REPORT"; then
+if ! grep -q 'OK (1 test)' "$REPORT" || ! grep -Eq '^INSTRUMENTATION_STATUS: pocketai_backend=(cpu|vulkan)[[:space:]]*$' "$REPORT"; then
     echo "The instrumentation run did not report a completed test; refusing a false pass." >&2
     echo "See $REPORT" >&2
     exit 1
 fi
 
 if (( REQUIRE_VULKAN )); then
-    if ! grep -q 'Requested: Vulkan; active: Vulkan + CPU' "$LOGCAT"; then
+    if ! grep -Eq '^INSTRUMENTATION_STATUS: pocketai_backend=vulkan[[:space:]]*$' "$REPORT"; then
         echo "Reliability may have passed via CPU fallback, but active Vulkan was required." >&2
         echo "See $LOGCAT" >&2
         exit 4
