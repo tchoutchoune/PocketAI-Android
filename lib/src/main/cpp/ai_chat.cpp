@@ -413,15 +413,31 @@ std::string format_message(const std::string &role, const std::string &content, 
     input.use_jinja = true;
     input.add_generation_prompt = false;
     input.messages = messages;
+    auto render = [](const common_chat_templates_inputs &in) {
+        // Qwen 3.5 rejects a standalone system turn. Render a synthetic first
+        // user turn and keep only the system prefix, never the marker or user.
+        if (in.messages.size() == 1 && in.messages.front().role == "system") {
+            auto pair = in;
+            common_chat_msg marker;
+            marker.role = "user";
+            marker.content = "PocketAI_Prefix_Probe_41e7";
+            pair.messages.push_back(marker);
+            const auto joined = common_chat_templates_apply(templates.get(), pair).prompt;
+            auto split = joined.rfind("<|im_start|>user");
+            if (split != std::string::npos && joined.find(marker.content, split) != std::string::npos)
+                return joined.substr(0, split);
+        }
+        return common_chat_templates_apply(templates.get(), in).prompt;
+    };
     std::string prefix;
-    if (!messages.empty()) prefix = common_chat_templates_apply(templates.get(), input).prompt;
+    if (!messages.empty()) prefix = render(input);
     input.messages.push_back(message);
     input.add_generation_prompt = add_assistant;
-    const auto full = common_chat_templates_apply(templates.get(), input).prompt;
+    const auto full = render(input);
     if (full.compare(0, prefix.size(), prefix) != 0)
         throw std::runtime_error("Template rewrites cached messages");
     std::string suffix = full.substr(prefix.size());
-    if (add_assistant && !prefix.empty() && prefix.back() == '\n') suffix.insert(0, 1, '\n');
+    if (add_assistant && !messages.empty() && messages.back().role == "assistant" && !prefix.empty() && prefix.back() == '\n') suffix.insert(0, 1, '\n');
     return suffix;
 }
 
