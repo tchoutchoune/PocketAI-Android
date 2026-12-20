@@ -2,6 +2,8 @@
 
 Status: hardware validation required. Passing CI is not a Vulkan device certification.
 
+The 4.3.1 test build installs beside 4.3 because ephemeral CI signing keys differ. Keep the existing app installed. Reimport GGUF files into the new sandbox. Chats and settings are not automatically copied.
+
 ## What changed
 
 - On Adreno 840, the Vulkan probe compares a four-token batch against four
@@ -51,11 +53,11 @@ previously observed `@@@@` corruption fails the test.
 
 ## Identify the tested binary
 
-Use the artifact `PocketAI-4.3.1-integration` for the exact CI commit.
+Use the artifact `PocketAI-4.3.1-parallel` for the exact CI commit.
 It contains:
 
-- `PocketAI-4.3.1-integration.apk`: isolated UI build,
-  package `com.pocketai.app.integration`, label `PocketAI 4.3.1 Test`.
+- `PocketAI-4.3.1-parallel.apk`: isolated UI build,
+  package `com.pocketai.app.integration.v431`, label `PocketAI 4.3.1 Test`.
 - `PocketAI-4.3.1-engine-androidTest.apk`: engine instrumentation test.
 - `DEVICE-SMOKE.sh`: ADB helper that installs the instrumentation APK, optionally
   pushes a local GGUF, runs CPU and requested-Vulkan passes and captures diagnostics.

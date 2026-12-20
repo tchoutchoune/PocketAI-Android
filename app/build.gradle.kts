@@ -25,7 +25,7 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".integration"
+            applicationIdSuffix = ".integration.v431"
             versionNameSuffix = "-integration-test"
             resValue("string", "app_name", "PocketAI 4.3.1 Test")
         }
