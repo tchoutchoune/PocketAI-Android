@@ -406,7 +406,23 @@ std::string format_message(const std::string &role, const std::string &content, 
     common_chat_msg message;
     message.role = role;
     message.content = content;
-    return common_chat_format_single(templates.get(), messages, message, add_assistant, false);
+    // Embedded templates support model-specific turn markers and disabling
+    // reasoning on mobile. Legacy formatting misses recent architectures.
+    common_chat_templates_inputs input;
+    input.enable_thinking = false;
+    input.use_jinja = true;
+    input.add_generation_prompt = false;
+    input.messages = messages;
+    std::string prefix;
+    if (!messages.empty()) prefix = common_chat_templates_apply(templates.get(), input).prompt;
+    input.messages.push_back(message);
+    input.add_generation_prompt = add_assistant;
+    const auto full = common_chat_templates_apply(templates.get(), input).prompt;
+    if (full.compare(0, prefix.size(), prefix) != 0)
+        throw std::runtime_error("Template rewrites cached messages");
+    std::string suffix = full.substr(prefix.size());
+    if (add_assistant && !prefix.empty() && prefix.back() == '\n') suffix.insert(0, 1, '\n');
+    return suffix;
 }
 
 void add_message(const std::string &role, const std::string &content) {

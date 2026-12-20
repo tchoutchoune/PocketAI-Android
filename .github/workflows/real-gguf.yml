@@ -1,0 +1,47 @@
+name: Real GGUF CPU smoke
+on:
+  workflow_dispatch:
+  push:
+    paths: ['qa/**', '.github/workflows/real-gguf.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ggml-org/llama.cpp
+          ref: db00347a4b33393bf53986e976fe8505bbf92665
+          path: llama.cpp
+          persist-credentials: false
+      - name: Compile CPU test using production inference engine
+        run: |
+          cmake -S qa -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target smoke -j 4
+      - name: Verify weights and check two turns per model
+        shell: python
+        run: |
+          import pathlib,re,subprocess
+          src=pathlib.Path('app/src/main/java/com/pocketai/app/ModelRepository.kt').read_text()
+          items=re.findall(r'url = "(https://huggingface.co/unsloth/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
+          selected=['Qwen3.5-2B','gemma-4-E2B-it','Qwen3.5-4B','gemma-4-E4B-it','LFM2.5-1.2B-Instruct','SmolLM3-3B']
+          failed=[]
+          for name in selected:
+              url,size,digest=next(x for x in items if '/'+name+'-GGUF/' in x[0])
+              try:
+                  subprocess.run(['curl','-fsSL','--max-time','190','--retry','1','-o','model.gguf',url],check=True)
+                  assert pathlib.Path('model.gguf').stat().st_size==int(size)
+                  subprocess.run(['sha256sum','-c','-'],input=digest+'  model.gguf\n',text=True,check=True)
+                  subprocess.run(['build/smoke'],timeout=150,check=True)
+                  print('VERIFIED',name,flush=True)
+              except Exception as e:
+                  print('FAILED',name,str(e),flush=True)
+                  failed.append(name)
+              finally:
+                  pathlib.Path('model.gguf').unlink(missing_ok=True)
+          assert not failed,failed
