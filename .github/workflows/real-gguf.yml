@@ -28,12 +28,11 @@ jobs:
         run: |
           import pathlib,re,subprocess
           src=pathlib.Path('app/src/main/java/com/pocketai/app/ModelRepository.kt').read_text()
-          items=re.findall(r'url = "(https://huggingface.co/unsloth/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
-          selected=['Qwen3.5-2B','gemma-4-E2B-it','Qwen3.5-4B','gemma-4-E4B-it','LFM2.5-1.2B-Instruct','SmolLM3-3B']
+          items=re.findall(r'url = "(https://huggingface.co/(?:unsloth|Qwen)/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
+          assert len(items)==11
           failed=[]
-          selected.extend(['Qwen3.5-0.8B','Qwen3-0.6B','Qwen3-4B-Instruct-2507','Qwen3-8B','Qwen3.5-9B'])
-          for name in selected:
-              url,size,digest=next(x for x in items if '/'+name+'-GGUF/' in x[0])
+          for url,size,digest in items:
+              name=url.split('/')[4]
               try:
                   subprocess.run(['curl','-fsSL','--max-time','190','--retry','1','-o','model.gguf',url],check=True)
                   assert pathlib.Path('model.gguf').stat().st_size==int(size)

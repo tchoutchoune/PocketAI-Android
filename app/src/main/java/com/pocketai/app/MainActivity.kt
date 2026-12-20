@@ -367,7 +367,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") { model.unloadModel() }.apply { isEnabled = !model.state.value.busy })
         modelsPanel.addView(text("Catalogue vérifié", 18f, true))
-        modelsPanel.addView(text("14 modèles · GGUF texte · empreinte SHA-256 contrôlée à l’installation. La compatibilité réelle dépend du pilote et de la mémoire.", 13f))
+        modelsPanel.addView(text("${ModelRepository.catalogue.size} modèles · GGUF texte · empreinte SHA-256 contrôlée à l’installation. La compatibilité réelle dépend du pilote et de la mémoire.", 13f))
         val priority = listOf("qwen3.5-4b-q4_k_m", "gemma-4-e2b-it-q4_k_m", "qwen3.5-2b-q4_k_m")
         ModelRepository.catalogue
             .map { it to profile.adviseModel(it.sizeBytes, model.performanceMode) }

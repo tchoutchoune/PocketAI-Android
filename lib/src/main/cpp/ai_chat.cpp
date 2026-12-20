@@ -412,7 +412,18 @@ std::string format_message(const std::string &role, const std::string &content, 
     input.enable_thinking = false;
     input.use_jinja = true;
     input.add_generation_prompt = false;
-    input.messages = messages;
+    // Qwen can reformat the previous assistant's reasoning block when a
+    // new user message arrives. Only format the new turn, retaining history
+    // in the existing KV cache. This also avoids re-rendering the whole chat.
+    char arch[64]{};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    const bool chatml = std::string(arch).rfind("qwen", 0) == 0;
+    if (chatml) {
+        if (!messages.empty() && messages.front().role == "system")
+            input.messages.push_back(messages.front());
+    } else {
+        input.messages = messages;
+    }
     auto render = [](const common_chat_templates_inputs &in) {
         // Qwen 3.5 rejects a standalone system turn. Render a synthetic first
         // user turn and keep only the system prefix, never the marker or user.
@@ -430,7 +441,7 @@ std::string format_message(const std::string &role, const std::string &content, 
         return common_chat_templates_apply(templates.get(), in).prompt;
     };
     std::string prefix;
-    if (!messages.empty()) prefix = render(input);
+    if (!input.messages.empty()) prefix = render(input);
     input.messages.push_back(message);
     input.add_generation_prompt = add_assistant;
     const auto full = render(input);
