@@ -29,7 +29,7 @@ jobs:
           import pathlib,re,subprocess
           src=pathlib.Path('app/src/main/java/com/pocketai/app/ModelRepository.kt').read_text()
           items=re.findall(r'url = "(https://huggingface.co/(?:unsloth|Qwen)/[^"]+)",\s+sizeBytes = (\d+)L,.*?sha256 = "([a-f0-9]{64})"',src,re.S)
-          assert len(items)==11
+          assert len(items)==10
           failed=[]
           for url,size,digest in items:
               name=url.split('/')[4]
