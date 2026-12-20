@@ -1,0 +1,30 @@
+name: Check GGUF metadata
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/check-catalogue.yml']
+permissions: {}
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate published LFS references
+        shell: python
+        run: |
+          import json, urllib.request, concurrent.futures, re
+          def check(name):
+              try:
+                  repo="unsloth/"+name+"-GGUF"
+                  with urllib.request.urlopen("https://huggingface.co/api/models/"+repo+"?blobs=true",timeout=20) as r:
+                      a=json.load(r)
+                  for f in a["siblings"]:
+                      if f["rfilename"].lower()==(name+"-Q4_K_M.gguf").lower():
+                          print("GGUF_META",repo,a["sha"],f["rfilename"],f["size"],f["lfs"]["sha256"])
+                          return True
+                  print("Missing",repo,[f["rfilename"] for f in a["siblings"] if "Q4_K_M" in f["rfilename"]])
+              except Exception as e:
+                  print(name,str(e))
+              return False
+          with concurrent.futures.ThreadPoolExecutor(3) as pool:
+              ok=list(pool.map(check,["gemma-4-E2B-it","gemma-4-E4B-it","Qwen3.5-0.8B","Qwen3.5-2B","Qwen3.5-4B","Qwen3-0.6B","Qwen3-4B-Instruct-2507","Qwen3-8B","Qwen3.5-9B","SmolLM3-3B","LFM2.5-1.2B-Instruct"]))
+          assert any(ok)
