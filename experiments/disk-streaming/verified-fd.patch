@@ -1,0 +1,34 @@
+diff --git a/src/llama.cpp-fork/src/llama-disk.cpp b/src/llama.cpp-fork/src/llama-disk.cpp
+index cbcaf5a..578b7ec 100644
+--- a/src/llama.cpp-fork/src/llama-disk.cpp
++++ b/src/llama.cpp-fork/src/llama-disk.cpp
+@@ -2918,21 +2918,19 @@ disk_handle open_direct_handle(int fd, size_t * align_io) {
+     *align_io = (size_t) bps;
+     return h;
+ #else
+-    char path[4096];
++    // Reopen the already-authorized descriptor, never the resolved pathname.
++    // SAF/provider files may be unlinked or replaced and paths may be inaccessible.
++    // The existing duplicated descriptor remains the fallback if direct I/O is denied.
+     char link[64];
+     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+-    const ssize_t n = readlink(link, path, sizeof(path) - 1);
+-    if (n <= 0) {
+-        return INVALID_DISK_HANDLE;
+-    }
+-    path[n] = '\0';
+-
+-    const int dfd = open(path, O_RDONLY | O_DIRECT);
++    const int dfd = open(link, O_RDONLY | O_DIRECT | O_CLOEXEC);
+     if (dfd < 0) {
+         return INVALID_DISK_HANDLE;
+     }
+-    struct stat st;
+-    if (fstat(dfd, &st) != 0) {
++    struct stat original{}, st{};
++    if (fstat(fd, &original) != 0 || fstat(dfd, &st) != 0 ||
++            !S_ISREG(st.st_mode) || original.st_dev != st.st_dev ||
++            original.st_ino != st.st_ino || original.st_size != st.st_size) {
+         close(dfd);
+         return INVALID_DISK_HANDLE;
+     }

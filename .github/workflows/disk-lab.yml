@@ -1,0 +1,36 @@
+name: Disk streaming lab (Linux ARM64)
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/pocketai-disk-lab-v1]
+    paths: ['experiments/disk-streaming/**', '.github/workflows/disk-lab.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: Horn-Studio/diskinfer-android
+          ref: 153acf1abf942ef6f7b76001824174e588000c3f
+          path: diskinfer
+          persist-credentials: false
+      - name: Build patched host-only probe
+        shell: bash
+        run: |
+          git -C diskinfer apply --check "$GITHUB_WORKSPACE/experiments/disk-streaming/verified-fd.patch"
+          git -C diskinfer apply "$GITHUB_WORKSPACE/experiments/disk-streaming/verified-fd.patch"
+          cmake -S experiments/disk-streaming -B build-disk-lab -G Ninja -DCMAKE_BUILD_TYPE=Release -DDISKINFER_SRC="$GITHUB_WORKSPACE/diskinfer/src/llama.cpp-fork"
+          cmake --build build-disk-lab --target probe -j 4
+      - name: Compare exact Qwen3 8B GGUF
+        shell: bash
+        run: |
+          model="$RUNNER_TEMP/model.gguf"
+          trap 'rm -f -- "$model"' EXIT
+          curl -fsSL --retry 2 --max-time 480 -o "$model" 'https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-Q4_K_M.gguf'
+          experiments/disk-streaming/compare.sh build-disk-lab/probe "$model" | tee -a "$GITHUB_STEP_SUMMARY"
