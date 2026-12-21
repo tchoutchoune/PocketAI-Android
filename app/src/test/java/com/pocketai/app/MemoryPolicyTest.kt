@@ -97,4 +97,21 @@ class MemoryPolicyTest {
         assertEquals(0L, MemoryPolicy.maxModelBytes(profile.copy(availableRamBytes = 500 * 1024 * 1024), true))
     }
 
+    @Test fun exactEightBQ4CanBecomeEligibleOnlyAfterRealMemoryIsFreed() = runBlocking {
+        val file = 5_027_784_512L
+        val before = profile.copy(totalRamBytes = 11_683_999_744, availableRamBytes = 2_901_405_696)
+        val after = before.copy(availableRamBytes = 3_865_470_566)
+        assertNull(MemoryPolicy.plan(before, file, "cpu", false))
+        assertTrue(MemoryPolicy.canRecheckAfterUnload(before, file, true))
+        assertFalse(MemoryPolicy.canRecheckAfterUnload(before, file, false))
+        assertFalse(MemoryPolicy.canRecheckAfterUnload(before, 9 * gib, true))
+        assertEquals(512, requireNotNull(MemoryPolicy.plan(after, file, "cpu", false)).options.contextSize)
+        var samples = 0
+        assertNull(MemoryPolicy.planAfterRelease(file, "cpu", false,
+            sample = { if (samples++ < 2) after else after.copy(lowMemory = true) },
+            settle = {},
+        ))
+        assertEquals(3, samples)
+    }
+
 }

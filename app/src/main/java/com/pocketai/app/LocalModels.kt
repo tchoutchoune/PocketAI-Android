@@ -119,8 +119,14 @@ internal object MemoryPolicy {
         if (available < 1536 * MIB || afterReserve < 768 * MIB) return 0
         // The CPU can fault clean weights from local storage, but decoding
         // a dense model still needs the weights repeatedly. Bound overcommit.
-        return minOf(profile.totalRamBytes / 5 * 3, 8 * GIB, roomWithReclaim(afterReserve, available))
+        return minOf(compactFileCeiling(profile), roomWithReclaim(afterReserve, available))
     }
+
+    private fun compactFileCeiling(profile: HardwareProfile) =
+        minOf(profile.totalRamBytes.coerceAtLeast(0) / 5 * 3, 8 * GIB)
+
+    fun canRecheckAfterUnload(profile: HardwareProfile, bytes: Long, hasActiveModel: Boolean): Boolean =
+        hasActiveModel && bytes > 0 && bytes <= compactFileCeiling(profile) && !fits(profile, bytes, compact = true)
 
     private fun roomWithReclaim(afterReserve: Long, available: Long) =
         if (afterReserve > Long.MAX_VALUE - available / 2) Long.MAX_VALUE else afterReserve + available / 2
@@ -137,7 +143,7 @@ internal object MemoryPolicy {
         val cap = maxModelBytes(profile, compact = true)
         val mib = cap / MIB
         if (bytes <= cap) return "Plafond estimé du fichier en CPU compact : $mib Mio. Le chargement reste à vérifier."
-        if (bytes > minOf(profile.totalRamBytes / 5 * 3, 8 * GIB))
+        if (bytes > compactFileCeiling(profile))
             return "Fichier hors limite sur cet appareil. Choisis une quantification plus légère (IQ3, IQ2) ou un modèle plus petit."
         // Match the exact policy (including rounding) and report rounded-up
         // missing available RAM, not the difference between two file sizes.

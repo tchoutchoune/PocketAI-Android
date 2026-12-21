@@ -500,6 +500,15 @@ class MainActivity : AppCompatActivity() {
                 val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
                 val available = MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, compact)
                 val canFit = available != null
+                val canRelease = MemoryPolicy.canRecheckAfterUnload(profile, entry.sizeBytes, model.state.value.modelName != null)
+                val canAct = !busy && !alreadyInstalled && !matchingLink
+                val action = when {
+                    alreadyInstalled -> "Déjà installé"
+                    matchingLink -> "Déjà lié"
+                    canFit -> "Télécharger"
+                    canRelease -> "Libérer la RAM"
+                    else -> "Revérifier la RAM"
+                }
                 val contents = column()
                 contents.addView(text("${entry.title} · ${if (available?.options?.compact == true) "CPU compact" else advice.fit.label}", 17f, true))
                 contents.addView(text(entry.description, 14f))
@@ -509,11 +518,21 @@ class MainActivity : AppCompatActivity() {
                 else contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
-                controls.addView(button(if (alreadyInstalled) "Déjà installé" else if (matchingLink) "Déjà lié" else if (!canFit) "RAM insuffisante" else "Télécharger") {
-                    MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
-                        .setMessage("Le téléchargement utilise Internet et ${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio de stockage environ. Consulte la licence du modèle avant utilisation.")
-                        .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
-                }.apply { isEnabled = !model.state.value.busy && !alreadyInstalled && !matchingLink && canFit })
+                controls.addView(button(action) {
+                    when {
+                        canFit -> MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
+                            .setMessage("Le téléchargement utilise Internet et ${size(entry.sizeBytes)} de stockage environ. Consulte la licence du modèle avant utilisation.")
+                            .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
+                        canRelease -> MaterialAlertDialogBuilder(this).setTitle("Décharger et revérifier ?")
+                            .setMessage("PocketAI décharge son modèle actif et mesure à nouveau la RAM. La conversation et les fichiers restent en place. Aucun téléchargement ne démarre.")
+                            .setNegativeButton("Annuler", null)
+                            .setPositiveButton("Décharger et revérifier") { _, _ -> model.releaseAndCheckCatalogModel(entry) }.show()
+                        else -> {
+                            renderModels()
+                            showModelMemoryCheck(entry.sizeBytes)
+                        }
+                    }
+                }.apply { isEnabled = canAct })
                 controls.addView(button("RAM") { showModelMemoryCheck(entry.sizeBytes) }.apply { isEnabled = !busy })
                 controls.addView(button("Source") { openLink(entry.licenseUrl) })
                 contents.addView(controls); modelsPanel.addView(card(contents))

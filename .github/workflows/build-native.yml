@@ -135,7 +135,7 @@ jobs:
       - name: Upload APKs and verification evidence
         uses: actions/upload-artifact@v6
         with:
-          name: PocketAI-4.5.3-parallel
+          name: PocketAI-4.5.4-parallel
           path: out/*
           retention-days: 14
           if-no-files-found: error

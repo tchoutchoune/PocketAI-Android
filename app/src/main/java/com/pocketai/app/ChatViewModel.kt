@@ -520,13 +520,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         update { it.copy(status = "Comparaison terminée · résultats dans Modèles") }
     }
 
-    fun unloadModel() = task("Libération de la mémoire…") {
+    private suspend fun releaseActiveModel() {
         activeFile = null
         needsHistoryRestore = true
         update { it.copy(modelName = null, diagnostics = "") }
         memoryTrace.section(PocketTrace.Phase.RELEASE) { engine?.cleanUp() }
         sampleModelMemory(MemoryPoint.MANUAL_RELEASE)
+    }
+
+    fun unloadModel() = task("Libération de la mémoire…") {
+        releaseActiveModel()
         update { it.copy(status = "Modèle et caches libérés · fichiers conservés") }
+    }
+
+    internal fun releaseAndCheckCatalogModel(entry: ModelEntry) = task("Libération puis vérification de la RAM…") {
+        if (activeFile != null) releaseActiveModel()
+        val mode = performanceMode
+        val compact = compactMode
+        var sample: HardwareProfile? = null
+        val plan = memoryTrace.section(PocketTrace.Phase.RAM_CHECK) {
+            MemoryPolicy.planAfterRelease(
+                entry.sizeBytes, mode, compact,
+                sample = { HardwareProfile.detect(getApplication()).also { sample = it } },
+                settle = { kotlinx.coroutines.delay(200L) },
+            )
+        }
+        val verdict = if (plan == null) MemoryPolicy.fitSummary(requireNotNull(sample), entry.sizeBytes)
+            else "RAM estimée suffisante pour tenter le chargement · ${plan.options.contextSize} tokens."
+        update { it.copy(status = "${entry.title} après vérification : $verdict Aucun téléchargement lancé.") }
     }
 
     fun retunePerformance() {
