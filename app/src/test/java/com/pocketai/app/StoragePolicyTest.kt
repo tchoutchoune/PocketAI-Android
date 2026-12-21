@@ -22,6 +22,13 @@ class StoragePolicyTest {
         assertNull(StoragePolicy.plan(phone(9000, thermal = 3), StoragePolicy.FILE_BYTES))
     }
 
+    @Test fun automaticallyPrefersRamAndFallsBackOnlyWhenSafe() {
+        assertFalse(StoragePolicy.useAsFallback(true, false, true))
+        assertTrue(StoragePolicy.useAsFallback(false, false, true))
+        assertTrue(StoragePolicy.useAsFallback(true, true, true))
+        assertFalse(StoragePolicy.useAsFallback(false, true, false))
+    }
+
     @Test fun stripsNoTextButRejectsRoleMarkersInPreviewInput() {
         assertTrue(StoragePolicy.validPrompt("Bonjour."))
         assertFalse(StoragePolicy.validPrompt(" "))

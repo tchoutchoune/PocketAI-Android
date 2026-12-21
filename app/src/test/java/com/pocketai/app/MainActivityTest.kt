@@ -54,10 +54,19 @@ class MainActivityTest {
     @Test fun noCopyPickerSupportsMultipleDocuments() {
         val activity = start()
         tabs(activity).getTabAt(1)!!.select()
-        button(activity, "Ouvrir des GGUF sans copie").performClick()
+        button(activity, "Parcourir les fichiers GGUF").performClick()
         val intent = shadowOf(activity).nextStartedActivityForResult.intent
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
         assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+    }
+
+    @Test fun openingTheFileFromChatUsesTheSamePicker() {
+        val activity = start()
+        val open = button(activity, "Ouvrir un modèle local")
+        assertEquals(View.VISIBLE, open.visibility)
+        open.performClick()
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, shadowOf(activity).nextStartedActivityForResult.intent.action)
+        assertEquals(0, tabs(activity).selectedTabPosition)
     }
 
     @Test fun importingModelUsesSystemDocumentPickerWithoutStoragePermissions() {

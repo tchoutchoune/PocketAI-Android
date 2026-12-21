@@ -10,13 +10,13 @@ android {
         applicationId = "com.pocketai.app"
         minSdk = 33
         targetSdk = 36
-        versionCode = 40550
-        versionName = "4.5.5"
+        versionCode = 40560
+        versionName = "4.5.6"
         resValue("string", "app_name", "PocketAI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
-    buildFeatures { buildConfig = true }
+    buildFeatures { buildConfig = true; aidl = true }
     defaultConfig {
         val sourceRevision = providers.environmentVariable("POCKETAI_SOURCE_REVISION").orElse("local").get()
         require(sourceRevision == "local" || sourceRevision.matches(Regex("[0-9a-f]{40}")))
@@ -27,9 +27,9 @@ android {
         debug {
             isMinifyEnabled = false
             buildConfigField("boolean", "STORAGE_PREVIEW", "true")
-            applicationIdSuffix = ".integration.v455disk"
+            applicationIdSuffix = ".integration.v456chat"
             versionNameSuffix = "-integration-test"
-            resValue("string", "app_name", "PocketAI 4.5.5 Test")
+            resValue("string", "app_name", "PocketAI 4.5.6 Test")
         }
         release {
             isMinifyEnabled = true

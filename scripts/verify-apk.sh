@@ -57,14 +57,14 @@ test_libs = verify_native_apk(test_apk, 'ENGINE-TEST-NATIVE-LIBS.txt')
 )
 
 badging=(out/'PACKAGE.txt').read_text()
-assert "name='com.pocketai.app.integration.v455disk'" in badging
-assert "versionCode='40550'" in badging
+assert "name='com.pocketai.app.integration.v456chat'" in badging
+assert "versionCode='40560'" in badging
 
 test_badging=(out/'ENGINE-TEST-PACKAGE.txt').read_text()
 assert "name='com.arm.aichat.test'" in test_badging, test_badging
 
 ui_manifest = (out/'STORAGE-UI-MANIFEST.txt').read_text()
-assert 'com.pocketai.app.StorageActivity' in ui_manifest and ':storage' in ui_manifest
+assert 'com.pocketai.app.StorageWorkerService' in ui_manifest and ':storage' in ui_manifest
 test_manifest=(out/'ENGINE-TEST-MANIFEST.txt').read_text()
 assert 'E: instrumentation' in test_manifest, test_manifest
 assert 'androidx.test.runner.AndroidJUnitRunner' in test_manifest, test_manifest
@@ -73,17 +73,17 @@ assert 'com.arm.aichat.test' in test_manifest, test_manifest
 print(f'Validated UI ({app_libs} libs) and instrumentation ({test_libs} libs) APKs, including runner metadata, Vulkan and 16 KB alignment')
 PY
 
-cp "$TASK_APK" "$TASK_REPO/out/PocketAI-4.5.5-storage.apk"
-cp "$TASK_TEST_APK" "$TASK_REPO/out/PocketAI-4.5.5-engine-androidTest.apk"
+cp "$TASK_APK" "$TASK_REPO/out/PocketAI-4.5.6-unified.apk"
+cp "$TASK_TEST_APK" "$TASK_REPO/out/PocketAI-4.5.6-engine-androidTest.apk"
 cp "$TASK_REPO/scripts/device-smoke.sh" "$TASK_REPO/out/DEVICE-SMOKE.sh"
 cp "$TASK_REPO/docs/ADRENO-840-VALIDATION.md" "$TASK_REPO/out/ADRENO-840-VALIDATION.md"
 
 cd "$TASK_REPO/out"
-sha256sum PocketAI-4.5.5-storage.apk PocketAI-4.5.5-engine-androidTest.apk > SHA256.txt
+sha256sum PocketAI-4.5.6-unified.apk PocketAI-4.5.6-engine-androidTest.apk > SHA256.txt
 if [[ ! "${POCKETAI_SOURCE_REVISION:-}" =~ ^[0-9a-f]{40}$ ]]; then
     echo "POCKETAI_SOURCE_REVISION is missing or invalid during artifact verification" >&2
     exit 1
 fi
 printf '%s\n' "$POCKETAI_SOURCE_REVISION" > SOURCE-COMMIT.txt
 printf '%s\n' "Revision embedded in APK: $POCKETAI_SOURCE_REVISION" > BUILD-IDENTITY.txt
-printf '%s\n'     'Manual UI APK: PocketAI-4.5.5-storage.apk'     'Engine instrumentation APK: PocketAI-4.5.5-engine-androidTest.apk'     'Real-device helper: bash DEVICE-SMOKE.sh --local-model /path/to/Qwen2.5-3B-Instruct-Q4_K_M.gguf'     'Add --require-vulkan to reject a reliability pass obtained only through CPU fallback.'     > DEVICE-TEST.txt
+printf '%s\n'     'Manual UI APK: PocketAI-4.5.6-unified.apk'     'Engine instrumentation APK: PocketAI-4.5.6-engine-androidTest.apk'     'Real-device helper: bash DEVICE-SMOKE.sh --local-model /path/to/Qwen2.5-3B-Instruct-Q4_K_M.gguf'     'Add --require-vulkan to reject a reliability pass obtained only through CPU fallback.'     > DEVICE-TEST.txt

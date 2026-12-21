@@ -87,7 +87,7 @@ internal class LocalModels(context: Context) {
     }
 
     suspend fun storageLoad(
-        source: ModelSource, beforeLoad: suspend () -> Unit, loader: suspend (String) -> Unit,
+        source: ModelSource, onProgress: suspend (Int) -> Unit, loader: suspend (ParcelFileDescriptor) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val pfd = source.uri?.let(::open) ?: ParcelFileDescriptor.open(
             requireNotNull(source.privateFile), ParcelFileDescriptor.MODE_READ_ONLY
@@ -100,12 +100,19 @@ internal class LocalModels(context: Context) {
             require(OsConstants.S_ISREG(start.st_mode)) { "Sélectionne un fichier local." }
             val buffer = ByteArray(1024 * 1024)
             var cursor = 0L
+            var nextReport = 10
+            onProgress(0)
             while (cursor < StoragePolicy.FILE_BYTES) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val count = Os.pread(fd, buffer, 0, minOf(buffer.size.toLong(), StoragePolicy.FILE_BYTES - cursor).toInt(), cursor)
                 require(count > 0) { "Le fichier est incomplet." }
                 digest.update(buffer, 0, count)
                 cursor += count
+                val pct = (cursor * 100 / StoragePolicy.FILE_BYTES).toInt()
+                if (pct >= nextReport) {
+                    onProgress(pct)
+                    nextReport = pct + 10
+                }
             }
             val end = Os.fstat(fd)
             require(start.st_size == end.st_size && start.st_mtime == end.st_mtime && start.st_ctime == end.st_ctime) {
@@ -113,8 +120,7 @@ internal class LocalModels(context: Context) {
             }
             val fingerprint = digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
             require(fingerprint == StoragePolicy.SHA256) { "Empreinte différente du GGUF testé. Le fichier n’a pas été modifié." }
-            beforeLoad()
-            loader("fd:${it.fd}")
+            loader(it)
         }
     }
 

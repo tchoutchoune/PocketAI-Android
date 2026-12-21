@@ -18,6 +18,9 @@ internal object StoragePolicy {
         }
     }
 
+    fun useAsFallback(normalFits: Boolean, explicitlyRequested: Boolean, storageFits: Boolean) =
+        storageFits && (explicitlyRequested || !normalFits)
+
     // The pinned fork has a segmented template API. This short preview
     // disallows raw control delimiters rather than accepting them as roles.
     fun validPrompt(prompt: String) = prompt.length in 1..1600 && prompt.isNotBlank() &&

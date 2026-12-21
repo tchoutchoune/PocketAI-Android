@@ -71,6 +71,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun background(isBackground: Boolean) {
         releaseTimer?.cancel()
+        if (isBackground && engine is StorageRemoteEngine) {
+            releaseTimer = viewModelScope.launch {
+                kotlinx.coroutines.delay(2_000L)
+                engine?.cancelGeneration()
+                val running = activeJob
+                running?.cancel()
+                running?.join()
+                if (engine is StorageRemoteEngine && activeFile != null) unloadModel()
+            }
+            return
+        }
         if (isBackground && autoUnload) releaseTimer = viewModelScope.launch {
             kotlinx.coroutines.delay(120_000L)
             while (state.value.busy) kotlinx.coroutines.delay(2_000L)
@@ -108,6 +119,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             else -> activeOptions.threads
         }
         engine?.setThreadLimit(limit)
+        if (status >= PowerManager.THERMAL_STATUS_SEVERE && engine is StorageRemoteEngine) {
+            engine?.cancelGeneration()
+            val running = activeJob
+            running?.cancel()
+            viewModelScope.launch {
+                running?.join()
+                if (engine is StorageRemoteEngine) task("Pause thermique…") {
+                    releaseActiveModel()
+                    update { it.copy(status = "Téléphone chaud · modèle déchargé sans supprimer le fichier") }
+                }
+            }
+        }
         logs.event("thermal=$status thread_limit=$limit")
     }
 
@@ -308,14 +331,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         prepareModel(file)
     }
 
-    private suspend fun prepareModel(file: ModelSource) {
-        val inference = inference()
+    internal fun loadUsingLessMemory(file: ModelSource) = task("Préparation de ${file.name}…") {
+        prepareModel(file, preferStorage = true)
+    }
+
+    private suspend fun selectNormalEngine(): InferenceEngine {
+        (engine as? StorageRemoteEngine)?.let { remote ->
+            engine = null
+            remote.destroy()
+        }
+        return inference()
+    }
+
+    private suspend fun prepareStorage(file: ModelSource) {
+        val remote = StorageRemoteEngine(getApplication())
+        engine = remote
+        val options = InferenceOptions(threads = 4, contextSize = 512, batchSize = 32, gpuLayers = 0, compact = true)
+        activeOptions = options
+        try {
+            remote.configure(options)
+            localModels.storageLoad(file, onProgress = { percent ->
+                update { it.copy(status = "Vérification du fichier · $percent % · aucune copie") }
+            }) { descriptor ->
+                update { it.copy(status = "Lecture du modèle depuis le stockage…") }
+                remote.loadDescriptor(descriptor)
+            }
+            remote.setSystemPrompt(STORAGE_PROMPT)
+            val info = remote.diagnostics()
+            activeFile = file
+            needsHistoryRestore = state.value.messages.isNotEmpty()
+            prefs.edit().putString("lastModel", file.key).apply()
+            update { it.copy(modelName = file.nameWithoutExtension,
+                status = "Prêt · lecture directe · réponses plus lentes", diagnostics = info) }
+            sampleModelMemory(MemoryPoint.MODEL_READY)
+        } catch (error: Exception) {
+            activeFile = null
+            withContext(kotlinx.coroutines.NonCancellable) {
+                try { remote.destroy() } catch (e: Exception) { logs.failure("storage_cleanup", e) }
+            }
+            if (engine === remote) engine = null
+            throw error
+        }
+    }
+
+    private suspend fun prepareModel(file: ModelSource, preferStorage: Boolean = false) {
         activeFile = null
         update { it.copy(modelName = null, diagnostics = "") }
         try {
             update { it.copy(status = "Libération de la mémoire PocketAI…") }
             sampleModelMemory(MemoryPoint.BEFORE_RELEASE)
-            memoryTrace.section(PocketTrace.Phase.RELEASE) { inference.cleanUp() }
+            memoryTrace.section(PocketTrace.Phase.RELEASE) {
+                val previous = engine
+                if (previous is StorageRemoteEngine) {
+                    engine = null
+                    previous.destroy()
+                } else previous?.cleanUp()
+            }
             var profile = HardwareProfile.detect(getApplication())
             var samples = 0
             val decision = memoryTrace.section(PocketTrace.Phase.RAM_CHECK) {
@@ -328,10 +399,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             sampleModelMemory(MemoryPoint.AFTER_RELEASE, profile.availableRamBytes)
+            val storageFit = BuildConfig.STORAGE_PREVIEW && StoragePolicy.plan(profile, file.bytes) != null
+            if (StoragePolicy.useAsFallback(decision != null, preferStorage, storageFit)) {
+                logs.event("memory_route=local_storage")
+                prepareStorage(file)
+                return
+            }
+            if (preferStorage) error("La lecture directe n’est pas disponible pour ce fichier ou avec cette RAM. Essaie le chargement automatique.")
             val plan = decision ?: error(
                 "Après libération du modèle et des caches : " + MemoryPolicy.fitSummary(profile, file.bytes)
             )
             logs.event("memory_preflight samples=$samples available_mib=${profile.availableRamBytes / 1048576} compact=${plan.options.compact} automatic=${plan.automaticCompact}")
+            val inference = inference()
             val recommendedOptions = plan.options
             if (plan.automaticCompact) update { it.copy(status = "Grand modèle · chargement CPU compact…") }
             val learnedProfile = learnedBackendProfile(file)
@@ -362,7 +441,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             } catch (rejected: ModelContextException) {
                 // InferenceEngine released the failed model. Do not retry
                 // invalid files, cancellation, or repeat the same compact plan.
-                if (requestedOptions.compact) throw rejected
+                if (requestedOptions.compact) {
+                    if (storageFit && StoragePolicy.plan(HardwareProfile.detect(getApplication()), file.bytes) != null) {
+                        inference.cleanUp()
+                        prepareStorage(file)
+                        return
+                    }
+                    throw rejected
+                }
                 memoryTrace.section(PocketTrace.Phase.RELEASE) { inference.cleanUp() }
                 val compactRetry = MemoryPolicy.planAfterRelease(
                     file.bytes, "cpu", forceCompact = true,
@@ -372,7 +458,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 requestedOptions = compactRetry.options.copy(contextSize = 512, batchSize = 32)
                 logs.event("memory_retry after=context_failure profile=cpu_compact context=512")
                 update { it.copy(status = "Nouvel essai · CPU compact, contexte de 512 tokens…") }
-                load(requestedOptions)
+                try {
+                    load(requestedOptions)
+                } catch (compactFailure: ModelContextException) {
+                    if (!storageFit || StoragePolicy.plan(HardwareProfile.detect(getApplication()), file.bytes) == null)
+                        throw compactFailure
+                    inference.cleanUp()
+                    prepareStorage(file)
+                    return
+                }
             }
 
             val allocationInfo = inference.diagnostics()
@@ -457,7 +551,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             activeFile = null
             update { it.copy(modelName = null) }
             withContext(kotlinx.coroutines.NonCancellable) {
-                try { inference.cleanUp() } catch (cleanupError: Exception) { logs.failure("model_cleanup", cleanupError) }
+                try { engine?.cleanUp() } catch (cleanupError: Exception) { logs.failure("model_cleanup", cleanupError) }
             }
             throw error
         }
@@ -467,7 +561,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun compareModels(sources: List<ModelSource>) = task("Comparaison locale…") {
         require(sources.size in 1..3)
-        val engine = inference()
+        val engine = selectNormalEngine()
         val reports = mutableListOf<String>()
         val battery = getApplication<Application>().getSystemService(android.os.BatteryManager::class.java)
         fun charge() = battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0
@@ -524,14 +618,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activeFile = null
         needsHistoryRestore = true
         update { it.copy(modelName = null, diagnostics = "") }
-        memoryTrace.section(PocketTrace.Phase.RELEASE) { engine?.cleanUp() }
+        memoryTrace.section(PocketTrace.Phase.RELEASE) {
+            val current = engine
+            if (current is StorageRemoteEngine) {
+                engine = null
+                current.destroy()
+            } else current?.cleanUp()
+        }
         sampleModelMemory(MemoryPoint.MANUAL_RELEASE)
-    }
-
-    internal fun openStorageScreen(open: () -> Unit) = task("Libération de la mémoire PocketAI…") {
-        releaseActiveModel()
-        update { it.copy(status = "Mode Stockage ouvert · chat principal conservé") }
-        open()
     }
 
     fun unloadModel() = task("Libération de la mémoire…") {
@@ -557,6 +651,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retunePerformance() {
+        if (engine is StorageRemoteEngine) {
+            update { it.copy(status = "Lecture directe active · aucun recalibrage nécessaire") }
+            return
+        }
         val file = activeFile ?: run {
             update { it.copy(error = "Charge d’abord un modèle à recalibrer.") }
             return
@@ -607,7 +705,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val inference = inference()
         // Restore UI history into a fresh native conversation, including after a
         // cancelled partial response; never append it to an already resident KV history.
-        if (needsHistoryRestore) inference.setSystemPrompt(SYSTEM_PROMPT)
+        if (needsHistoryRestore) inference.setSystemPrompt(if (inference is StorageRemoteEngine) STORAGE_PROMPT else SYSTEM_PROMPT)
         val capacity = inference.promptCapacity()
         var history = if (needsHistoryRestore) previousMessages.takeLast(8) else emptyList()
         val originalHistorySize = history.size
@@ -710,7 +808,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val question = text.ifBlank { "Analyse ce document et résume ses informations importantes." }
             val sources = if (settings.webSearchEnabled) tools.search(question).take(3) else emptyList()
             val prepared = preparePrompt(question, outputFileName, sources, previousMessages, pendingAttachment)
-            val generationBudget = minOf(maxTokens, (prepared.capacity - prepared.tokens).coerceAtLeast(1))
+            val generationBudget = minOf(maxTokens, if (engine is StorageRemoteEngine) 160 else maxTokens,
+                (prepared.capacity - prepared.tokens).coerceAtLeast(1))
             require(generationBudget >= PromptBudget.MIN_REPLY) {
                 "Le prompt laisse seulement $generationBudget tokens pour la réponse. Raccourcis la question ou augmente le contexte."
             }
@@ -736,6 +835,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "attachment=${pendingAttachment != null}"
             )
             thermalListener.onThermalStatusChanged(runCatching { power.currentThermalStatus }.getOrDefault(0))
+            val storage = engine is StorageRemoteEngine
+            val progressNotice = if (storage) viewModelScope.launch {
+                kotlinx.coroutines.delay(10_000L)
+                if (state.value.messages.lastOrNull()?.id == response.id &&
+                    state.value.messages.lastOrNull()?.content.isNullOrBlank()) {
+                    update { s -> s.copy(status = "Le modèle lit le fichier · tu peux arrêter si l’attente est trop longue") }
+                }
+            } else null
             try {
                 inference().sendUserPrompt(prepared.text, generationBudget).collect { token ->
                     outputGuard.observe(token)?.let { throw DegenerateOutputException(it) }
@@ -777,6 +884,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }) }
                 throw error
             }
+            finally { progressNotice?.cancel() }
             needsHistoryRestore = false
             val info = inference().diagnostics()
             val backendHealth = activeFile?.let { learnBackendCompatibility(it, info) }
@@ -844,7 +952,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun clearConversation() {
         if (state.value.busy) return
         task("Nouvelle conversation…") {
-            engine?.takeIf { activeFile != null }?.let { it.setSystemPrompt(SYSTEM_PROMPT) }
+            engine?.takeIf { activeFile != null }?.let { it.setSystemPrompt(if (it is StorageRemoteEngine) STORAGE_PROMPT else SYSTEM_PROMPT) }
             needsHistoryRestore = false
             update { it.copy(messages = emptyList(), status = "Nouvelle conversation") }
         }
@@ -888,6 +996,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val STORAGE_PROMPT = "Tu es PocketAI. Réponds clairement, dans la langue du message."
         private const val BACKEND_LIMIT_PREFIX = "backend_profile_"
         private const val ESTIMATED_CHARS_PER_TOKEN = 3
         private const val MIN_INITIAL_ATTACHMENT_CHARS = 6_000

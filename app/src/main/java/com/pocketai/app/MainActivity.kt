@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var model: ChatViewModel
     private lateinit var status: TextView
     private lateinit var modelBadge: TextView
+    private lateinit var openModelButton: MaterialButton
     private lateinit var progress: ProgressBar
     private lateinit var messageList: RecyclerView
     private lateinit var sendButton: MaterialButton
@@ -125,6 +126,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(heading)
         modelBadge = text("Un assistant local, à ton rythme", 13f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(16), 0, dp(16), dp(6)) }
         root.addView(modelBadge)
+        openModelButton = button("Ouvrir un modèle local") { linkPicker.launch(arrayOf("*/*")) }
+        root.addView(openModelButton)
         status = text("Préparation…", 12f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(16), dp(4), dp(16), dp(6)); setTextColor(Color.parseColor("#9DE3C5")) }
         val statusRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, dp(12), 0) }
         statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
@@ -152,7 +155,11 @@ class MainActivity : AppCompatActivity() {
             setSelectedTabIndicatorColor(Color.parseColor("#9DE3C5"))
             listOf("Chat", "Modèles", "Créer", "Réglages").forEach { addTab(newTab().setText(it)) }
             addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-                override fun onTabSelected(tab: TabLayout.Tab) { selectedTab = tab.position; showTab() }
+                override fun onTabSelected(tab: TabLayout.Tab) {
+                    selectedTab = tab.position
+                    openModelButton.visibility = if (selectedTab == 0 && model.state.value.modelName == null) View.VISIBLE else View.GONE
+                    showTab()
+                }
                 override fun onTabUnselected(tab: TabLayout.Tab) = Unit
                 override fun onTabReselected(tab: TabLayout.Tab) = Unit
             })
@@ -170,8 +177,10 @@ class MainActivity : AppCompatActivity() {
                     previous = state
                     if (old?.status != state.status) status.text = state.status
                     if (old == null || old.modelName != state.modelName) {
-                        modelBadge.text = state.modelName?.let { "Local · $it" } ?: "Choisis un modèle dans l’onglet Modèles"
+                        modelBadge.text = state.modelName?.let { "Local · $it" } ?: "Aucun modèle chargé"
                     }
+                    openModelButton.isEnabled = !state.busy
+                    openModelButton.visibility = if (state.modelName == null && selectedTab == 0) View.VISIBLE else View.GONE
                     if (old?.busy != state.busy) {
                         progress.visibility = if (state.busy) View.VISIBLE else View.GONE
                         stopButton.visibility = if (state.busy) View.VISIBLE else View.GONE
@@ -382,17 +391,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Fermer", null).show()
     }
 
-    private fun openStorage(file: ModelSource? = null) {
-        if (!BuildConfig.STORAGE_PREVIEW) return
-        model.openStorageScreen {
-            if (isFinishing || isDestroyed) return@openStorageScreen
-            startActivity(Intent(this, StorageActivity::class.java).apply {
-                file?.uri?.let { putExtra("uri", it.toString()) }
-                file?.privateFile?.let { putExtra("file", it.absolutePath) }
-            })
-        }
-    }
-
     private fun renderModels() {
         modelsPanel.removeAllViews(); pad(modelsPanel)
         val profile = HardwareProfile.detect(this)
@@ -402,26 +400,18 @@ class MainActivity : AppCompatActivity() {
             modelsPanel.addView(text("Protection OnePlus 15 active · calcul CPU uniquement, y compris en mode Performances.", 14f, true))
         val busy = model.state.value.busy
         val compact = model.compactMode
-        if (BuildConfig.STORAGE_PREVIEW) {
-            modelsPanel.addView(button("Mode Stockage · gros GGUF (test)") { openStorage() }.apply { isEnabled = !busy })
-            modelsPanel.addView(text("Profil de secours CPU, sans copie, testé d’abord avec le Qwen3 8B Q4_K_M d’Unsloth.", 13f))
-        }
-        modelsPanel.addView(button("Ouvrir des GGUF sans copie") {
+        modelsPanel.addView(button("Parcourir les fichiers GGUF") {
             linkPicker.launch(arrayOf("*/*"))
+            tabs.getTabAt(0)?.select()
         }.apply { isEnabled = !busy })
-        modelsPanel.addView(text("Un fichier se charge directement. Sélectionne plusieurs GGUF pour les ajouter à la liste sans les copier. Laisse les originaux en place pendant le calcul.", 13f))
-        modelsPanel.addView(SwitchMaterial(this).apply {
-            text = "Forcer la RAM réduite"
-            isChecked = compact
-            isEnabled = !busy
-            setOnCheckedChangeListener { _, checked -> model.compactMode = checked; renderModels() }
-        })
-        modelsPanel.addView(text("PocketAI libère d’abord le modèle actif et ses caches, puis mesure la RAM. Il passe en CPU compact si nécessaire : contexte plus court, cache réduit si compatible et poids lus à la demande. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
-        modelsPanel.addView(SwitchMaterial(this).apply {
-            text = "Décharger après 2 min en arrière-plan"
-            isChecked = model.autoUnload
-            setOnCheckedChangeListener { _, checked -> model.autoUnload = checked }
-        })
+        modelsPanel.addView(text("Sélectionne le fichier déjà téléchargé. PocketAI choisit le chargement adapté. Les fichiers restent à leur place.", 13f))
+        modelsPanel.addView(button("Options avancées") {
+            val labels = arrayOf("Forcer la RAM réduite", "Décharger en arrière-plan")
+            MaterialAlertDialogBuilder(this).setTitle("Options avancées")
+                .setMultiChoiceItems(labels, booleanArrayOf(model.compactMode, model.autoUnload)) { _, i, checked ->
+                    if (i == 0) model.compactMode = checked else model.autoUnload = checked
+                }.setPositiveButton("Fermer") { _, _ -> renderModels() }.show()
+        }.apply { isEnabled = !busy })
         if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") {
             model.unloadModel()
         }.apply { isEnabled = !busy })
@@ -452,7 +442,10 @@ class MainActivity : AppCompatActivity() {
             val origin = if (linked) "Lien · sans copie" else if (entry != null) "Version suivie" else "Copie privée"
             contents.addView(text("$origin · ${size(file.bytes)}" + if (loaded) " · chargé" else if (model.lastUsed(file)) " · dernier utilisé" else "", 13f))
             if (entry != null) contents.addView(text(file.name, 12f))
-            if (plan == null && !loaded) contents.addView(text(MemoryPolicy.fitSummary(profile, file.bytes), 13f))
+            if (plan == null && !loaded) contents.addView(text(
+                if (BuildConfig.STORAGE_PREVIEW && StoragePolicy.plan(profile, file.bytes) != null)
+                    "Lecture depuis le stockage possible · réponses plus lentes."
+                else "PocketAI vérifiera la mémoire après avoir libéré le modèle actif.", 13f))
             else if (plan != null && !loaded) contents.addView(text(
                 "Contexte prévu · ${plan.options.contextSize} tokens" +
                     if (plan.options.compact) " · CPU compact${if (plan.automaticCompact) " auto" else ""}" else "", 12f))
@@ -463,7 +456,10 @@ class MainActivity : AppCompatActivity() {
             }.apply { isEnabled = !busy })
             controls.addView(button("RAM") { showModelMemoryCheck(file.bytes) }.apply { isEnabled = !busy })
             if (BuildConfig.STORAGE_PREVIEW && file.bytes == StoragePolicy.FILE_BYTES)
-                contents.addView(button("Essayer en mode Stockage") { openStorage(file) }.apply { isEnabled = !busy })
+                contents.addView(button("Essayer avec moins de RAM") {
+                    model.loadUsingLessMemory(file)
+                    tabs.getTabAt(0)?.select()
+                }.apply { isEnabled = !busy && plan != null })
             if (linked) controls.addView(button("Délier") {
                 model.forget(file)
                 renderModels()
@@ -517,12 +513,14 @@ class MainActivity : AppCompatActivity() {
                 val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
                 val available = MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, compact)
                 val canFit = available != null
+                val directCandidate = BuildConfig.STORAGE_PREVIEW && entry.sha256 == StoragePolicy.SHA256
+                val mayDownload = canFit || directCandidate
                 val canRelease = MemoryPolicy.canRecheckAfterUnload(profile, entry.sizeBytes, model.state.value.modelName != null)
                 val canAct = !busy && !alreadyInstalled && !matchingLink
                 val action = when {
                     alreadyInstalled -> "Déjà installé"
                     matchingLink -> "Déjà lié"
-                    canFit -> "Télécharger"
+                    mayDownload -> "Télécharger"
                     canRelease -> "Libérer la RAM"
                     else -> "Revérifier la RAM"
                 }
@@ -531,13 +529,14 @@ class MainActivity : AppCompatActivity() {
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
                 if (available?.options?.compact == true) contents.addView(text("Contexte compact prévu · ${available.options.contextSize} tokens.", 12f))
+                else if (directCandidate && !canFit) contents.addView(text("Téléchargement possible. Le chargement dépendra de la RAM disponible et du stockage.", 12f))
                 else if (!canFit) contents.addView(text(MemoryPolicy.fitSummary(profile, entry.sizeBytes), 12f))
                 else contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
                 controls.addView(button(action) {
                     when {
-                        canFit -> MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
+                        mayDownload -> MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
                             .setMessage("Le téléchargement utilise Internet et ${size(entry.sizeBytes)} de stockage environ. Consulte la licence du modèle avant utilisation.")
                             .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
                         canRelease -> MaterialAlertDialogBuilder(this).setTitle("Décharger et revérifier ?")
