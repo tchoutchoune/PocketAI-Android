@@ -27,9 +27,15 @@ int main(int argc, char **) {
     if (!file) return 1;
     auto path = input(argc > 1 ? "fd:" + std::to_string(fileno(file.get())) : "model.gguf");
     if (ENGINE(load)(&env,nullptr,&path)) return 2;
+    rusage loaded{};
+    getrusage(RUSAGE_SELF, &loaded);
+    std::cout << "LOAD maxRSS_KiB=" << loaded.ru_maxrss << std::endl;
     file.reset();
     if (ENGINE(prepare)(&env,nullptr)) return 3;
     auto readout = java_text(&env,ENGINE(nativeDiagnostics)(&env,nullptr));
+    const char *expected = argc > 1 ? "Weights: demand mmap; source: descriptor" :
+                                       "Weights: mmap with prefetch; source: private";
+    if (readout.find(expected) == std::string::npos) return 10;
     auto at = readout.find("; KV cache: ");
     if (at == std::string::npos) return 8;
     std::cout << readout.substr(at + 2, readout.find('\n', at) - at - 2) << std::endl;

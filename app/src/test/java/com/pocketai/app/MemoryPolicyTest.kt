@@ -81,4 +81,20 @@ class MemoryPolicyTest {
         assertEquals(512, large.options.contextSize)
         assertNull(MemoryPolicy.plan(device, 8 * gib, "performance", true))
     }
+    @Test fun lighterQuantizationMakesNineBEligibleOnSamePhoneWithoutWeakeningGlobalGuard() {
+        // Device log example; these are bytes, not GiB.
+        val nearPhone = profile.copy(totalRamBytes = 11_683_999_744, availableRamBytes = 2_901_405_696)
+        val light = requireNotNull(MemoryPolicy.plan(nearPhone, 3_190_613_216, "cpu", false))
+        assertTrue(light.options.compact)
+        assertEquals(512, light.options.contextSize)
+        assertNull(MemoryPolicy.plan(nearPhone, 5_680_522_464, "cpu", false))
+        assertTrue(MemoryPolicy.fitSummary(nearPhone, 5_680_522_464).startsWith("Il manque au moins"))
+    }
+
+    @Test fun preflightExplainsTheHardLimitAndHonoursAndroidPressure() {
+        assertTrue(MemoryPolicy.fitSummary(profile, 9 * gib).contains("hors limite"))
+        assertTrue(MemoryPolicy.fitSummary(profile.copy(lowMemory = true), gib).contains("Android signale"))
+        assertEquals(0L, MemoryPolicy.maxModelBytes(profile.copy(availableRamBytes = 500 * 1024 * 1024), true))
+    }
+
 }

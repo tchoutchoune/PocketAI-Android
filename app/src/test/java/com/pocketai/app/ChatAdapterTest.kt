@@ -9,6 +9,8 @@ import android.view.View
 import android.widget.LinearLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +62,33 @@ class ChatAdapterTest {
         adapter.onBindViewHolder(holder, 0)
         assertEquals(View.VISIBLE, holder.actions.visibility)
         assertTrue(holder.body.movementMethod is LinkMovementMethod)
+    }
+
+    @Test fun appendsOnlyNewTextDuringStreamingAndRestoresFinalMarkdown() {
+        val activity = activity()
+        val messages = mutableListOf(ChatMessage(content = "", isUser = false, isStreaming = true))
+        val adapter = ChatAdapter(activity, messages, {}, {})
+        val holder = adapter.onCreateViewHolder(LinearLayout(activity), 0)
+        adapter.onBindViewHolder(holder, 0)
+        assertEquals("Préparation de la réponse…", holder.body.text.toString())
+
+        messages[0] = messages[0].copy(content = "Bonjour")
+        adapter.onBindViewHolder(holder, 0)
+        val initialBuffer = holder.body.text
+        messages[0] = messages[0].copy(content = "Bonjour 🦛")
+        adapter.onBindViewHolder(holder, 0)
+        assertSame(initialBuffer, holder.body.text)
+        assertEquals("Bonjour 🦛", holder.body.text.toString())
+
+        messages[0] = messages[0].copy(content = "")
+        adapter.onBindViewHolder(holder, 0)
+        assertNotSame(initialBuffer, holder.body.text)
+        assertEquals("Préparation de la réponse…", holder.body.text.toString())
+
+        messages[0] = messages[0].copy(content = "<think>masqué</think>**Bonjour**", isStreaming = false)
+        adapter.onBindViewHolder(holder, 0)
+        assertEquals("Bonjour", holder.body.text.toString())
+        assertEquals(View.VISIBLE, holder.actions.visibility)
     }
 
     private fun activity(): Activity = Robolectric.buildActivity(Activity::class.java).setup().get().apply {

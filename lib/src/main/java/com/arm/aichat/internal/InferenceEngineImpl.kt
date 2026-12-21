@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.InferenceOptions
+import com.arm.aichat.ModelContextException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,13 +207,13 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
             try {
                 if (load(pathToModel) != 0) {
                     if (cancelled) throw CancellationException("Model loading cancelled")
-                    throw IOException("Model loading failed: invalid GGUF, unsupported architecture, or insufficient memory")
+                    throw IOException("Impossible de lire les poids du GGUF : fichier incomplet, architecture non prise en charge ou mémoire insuffisante. Pour un GGUF fractionné, utilise une version en un seul fichier.")
                 }
                 currentCoroutineContext().ensureActive()
                 if (cancelled) throw CancellationException("Model loading cancelled")
                 val prepareResult = prepare()
                 if (cancelled) throw CancellationException("Model preparation cancelled")
-                if (prepareResult != 0) throw IOException("Model context allocation failed; try a smaller context or CPU mode")
+                if (prepareResult != 0) throw ModelContextException()
                 currentCoroutineContext().ensureActive()
                 if (cancelled) throw CancellationException("Model loading cancelled")
                 modelLoaded = true

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.InferenceOptions
+import com.arm.aichat.ModelContextException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -327,12 +328,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             sampleModelMemory(MemoryPoint.AFTER_RELEASE, profile.availableRamBytes)
-            val plan = decision ?: error("PocketAI a libéré son modèle et ses caches, mais la RAM reste insuffisante. Choisis un GGUF plus léger ou libère de la RAM sur le téléphone.")
+            val plan = decision ?: error(
+                "Après libération du modèle et des caches : " + MemoryPolicy.fitSummary(profile, file.bytes)
+            )
             logs.event("memory_preflight samples=$samples available_mib=${profile.availableRamBytes / 1048576} compact=${plan.options.compact} automatic=${plan.automaticCompact}")
             val recommendedOptions = plan.options
             if (plan.automaticCompact) update { it.copy(status = "Grand modèle · chargement CPU compact…") }
             val learnedProfile = learnedBackendProfile(file)
-            val requestedOptions = BackendHealthPolicy.applyLearnedProfile(
+            var requestedOptions = BackendHealthPolicy.applyLearnedProfile(
                 recommendedOptions,
                 learnedProfile,
                 performanceMode,
@@ -346,10 +349,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         "cpu_output=${requestedOptions.preferCpuOutput}"
                 )
             }
-            activeOptions = requestedOptions
-            inference.configure(requestedOptions)
-            memoryTrace.section(PocketTrace.Phase.MODEL_LOAD) {
-                localModels.load(file, inference::loadModel)
+            suspend fun load(options: InferenceOptions) {
+                activeOptions = options
+                inference.configure(options)
+                memoryTrace.section(PocketTrace.Phase.MODEL_LOAD) {
+                    localModels.load(file, inference::loadModel)
+                }
+            }
+
+            try {
+                load(requestedOptions)
+            } catch (rejected: ModelContextException) {
+                // InferenceEngine released the failed model. Do not retry
+                // invalid files, cancellation, or repeat the same compact plan.
+                if (requestedOptions.compact) throw rejected
+                memoryTrace.section(PocketTrace.Phase.RELEASE) { inference.cleanUp() }
+                val compactRetry = MemoryPolicy.planAfterRelease(
+                    file.bytes, "cpu", forceCompact = true,
+                    sample = { HardwareProfile.detect(getApplication()).also { profile = it } },
+                    settle = { kotlinx.coroutines.delay(200L) },
+                ) ?: throw rejected
+                requestedOptions = compactRetry.options.copy(contextSize = 512, batchSize = 32)
+                logs.event("memory_retry after=context_failure profile=cpu_compact context=512")
+                update { it.copy(status = "Nouvel essai · CPU compact, contexte de 512 tokens…") }
+                load(requestedOptions)
             }
 
             val allocationInfo = inference.diagnostics()
@@ -678,7 +701,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             update { it.copy(messages = it.messages + user + response) }
             val buffer = StringBuilder()
             val outputGuard = OutputHealthGuard()
-            var lastPaint = 0L
+            val preview = StreamingPreview()
             val started = android.os.SystemClock.elapsedRealtime()
             var chunks = 0
             logs.event(
@@ -692,9 +715,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     buffer.append(token)
                     chunks++
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastPaint >= (if (buffer.length > 12000) 180L else 85L)) {
-                        lastPaint = now
-                        update { s -> s.copy(messages = s.messages.map { if (it.id == response.id) it.copy(content = buffer.toString()) else it }) }
+                    if (preview.shouldSample(now, buffer.length)) {
+                        // Only the sanitized preview reaches the stream renderer. Keep the raw
+                        // buffer for final Markdown, history, file export and interrupted replies.
+                        val visible = withContext(Dispatchers.Default) { ResponseText.visible(buffer.toString()) }
+                        update { s ->
+                            val current = s.messages.lastOrNull()
+                            if (current?.id != response.id || current.content == visible) s
+                            else s.copy(messages = s.messages.dropLast(1) + current.copy(content = visible))
+                        }
                     }
                 }
             } catch (error: DegenerateOutputException) {

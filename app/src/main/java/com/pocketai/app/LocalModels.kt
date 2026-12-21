@@ -108,23 +108,56 @@ internal object MemoryPolicy {
     private const val GIB = 1024L * MIB
     data class Plan(val options: com.arm.aichat.InferenceOptions, val automaticCompact: Boolean)
 
-    fun fits(profile: HardwareProfile, bytes: Long, compact: Boolean): Boolean {
+    private fun reserve(profile: HardwareProfile) =
+        maxOf(640 * MIB, profile.lowMemoryThresholdBytes.coerceAtLeast(0))
+
+    fun maxModelBytes(profile: HardwareProfile, compact: Boolean): Long {
         val available = profile.availableRamBytes
-        if (bytes <= 0 || available <= 0 || profile.totalRamBytes <= 0 || profile.lowMemory) return false
-        // MemoryInfo.threshold is Android's low-memory watermark, not free memory.
-        val reserve = maxOf(640 * MIB, profile.lowMemoryThresholdBytes.coerceAtLeast(0))
-        val afterReserve = (available - reserve).coerceAtLeast(0)
-        if (!compact) return bytes <= minOf(available / 4 * 3, afterReserve)
-        // mmap can reclaim clean weight pages. Limit overcommit: the working set,
-        // cache, and Android still share RAM. Don't mandate swap or private copies.
-        return available >= 1536 * MIB && afterReserve >= 768 * MIB &&
-            bytes <= minOf(profile.totalRamBytes / 5 * 3, available / 2 * 3, 8 * GIB, afterReserve + available / 2)
+        if (available <= 0 || profile.totalRamBytes <= 0 || profile.lowMemory) return 0
+        val afterReserve = (available - reserve(profile)).coerceAtLeast(0)
+        if (!compact) return minOf(available / 4 * 3, afterReserve)
+        if (available < 1536 * MIB || afterReserve < 768 * MIB) return 0
+        // The CPU can fault clean weights from local storage, but decoding
+        // a dense model still needs the weights repeatedly. Bound overcommit.
+        return minOf(profile.totalRamBytes / 5 * 3, 8 * GIB, roomWithReclaim(afterReserve, available))
+    }
+
+    private fun roomWithReclaim(afterReserve: Long, available: Long) =
+        if (afterReserve > Long.MAX_VALUE - available / 2) Long.MAX_VALUE else afterReserve + available / 2
+
+    fun fits(profile: HardwareProfile, bytes: Long, compact: Boolean) =
+        bytes > 0 && bytes <= maxModelBytes(profile, compact)
+
+    /** Read-only, and reports a lower bound, never a successful load. */
+    fun fitSummary(profile: HardwareProfile, bytes: Long): String {
+        if (profile.totalRamBytes <= 0 || profile.availableRamBytes <= 0)
+            return "Android ne fournit pas de mesure RAM exploitable."
+        if (profile.lowMemory)
+            return "Android signale un manque de RAM. Ferme les apps inutilisées puis refais la mesure."
+        val cap = maxModelBytes(profile, compact = true)
+        val mib = cap / MIB
+        if (bytes <= cap) return "Plafond estimé du fichier en CPU compact : $mib Mio. Le chargement reste à vérifier."
+        if (bytes > minOf(profile.totalRamBytes / 5 * 3, 8 * GIB))
+            return "Fichier hors limite sur cet appareil. Choisis une quantification plus légère (IQ3, IQ2) ou un modèle plus petit."
+        // Match the exact policy (including rounding) and report rounded-up
+        // missing available RAM, not the difference between two file sizes.
+        var lo = profile.availableRamBytes
+        var hi = profile.totalRamBytes
+        if (hi < lo || !fits(profile.copy(availableRamBytes = hi), bytes, true))
+            return "Réserve Android insuffisante. Choisis un GGUF plus léger."
+        while (lo < hi) {
+            val mid = lo + (hi - lo) / 2
+            if (fits(profile.copy(availableRamBytes = mid), bytes, true)) hi = mid else lo = mid + 1
+        }
+        val missing = lo - profile.availableRamBytes
+        val missingMiB = missing / MIB + if (missing % MIB == 0L) 0 else 1
+        return "Il manque au moins $missingMiB Mio de RAM disponible pour tenter ce fichier (CPU compact)."
     }
 
     fun options(profile: HardwareProfile, bytes: Long, mode: String, compact: Boolean): com.arm.aichat.InferenceOptions {
         val recommended = profile.recommend(bytes, mode)
         if (!compact) return recommended
-        val headroom = profile.availableRamBytes - bytes - maxOf(640 * MIB, profile.lowMemoryThresholdBytes.coerceAtLeast(0))
+        val headroom = (profile.availableRamBytes - reserve(profile)).coerceAtLeast(0) - bytes
         val (context, batch) = when {
             headroom < 256 * MIB -> 512 to 32
             headroom < 1024 * MIB -> 1024 to 32

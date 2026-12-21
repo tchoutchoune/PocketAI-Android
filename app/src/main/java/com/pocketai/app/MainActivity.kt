@@ -19,6 +19,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -67,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedTab = 0
     private val streamingFollow = StreamingFollowState()
     private var userDraggingMessages = false
+    private var pendingBottomScroll: OneShotPreDrawListener? = null
     private var speech: LocalSpeech? = null
     private var speakingMessageId: String? = null
 
@@ -162,32 +164,49 @@ class MainActivity : AppCompatActivity() {
         showTab()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var previous: ChatUiState? = null
                 model.state.collect { state ->
-                    status.text = state.status
-                    modelBadge.text = state.modelName?.let { "Local · $it" } ?: "Choisis un modèle dans l’onglet Modèles"
-                    progress.visibility = if (state.busy) View.VISIBLE else View.GONE
-                    stopButton.visibility = if (state.busy) View.VISIBLE else View.GONE
-                    newButton.isEnabled = !state.busy
-                    sendButton.text = if (state.busy) "Arrêter" else "Envoyer"
-                    input.isEnabled = !state.busy
-                    webToggle.isEnabled = !state.busy
-                    attachmentButton.isEnabled = !state.busy
-                    attachmentButton.text = state.attachment?.let { "📎 " + it.displayName.take(18) } ?: "Joindre"
-                    attachmentButton.contentDescription = state.attachment?.let { "Document joint : ${it.displayName}" } ?: "Joindre un document local"
-                    val oldCount = shownMessages.size
+                    val old = previous
+                    previous = state
+                    if (old?.status != state.status) status.text = state.status
+                    if (old == null || old.modelName != state.modelName) {
+                        modelBadge.text = state.modelName?.let { "Local · $it" } ?: "Choisis un modèle dans l’onglet Modèles"
+                    }
+                    if (old?.busy != state.busy) {
+                        progress.visibility = if (state.busy) View.VISIBLE else View.GONE
+                        stopButton.visibility = if (state.busy) View.VISIBLE else View.GONE
+                        newButton.isEnabled = !state.busy
+                        sendButton.text = if (state.busy) "Arrêter" else "Envoyer"
+                        input.isEnabled = !state.busy
+                        webToggle.isEnabled = !state.busy
+                        attachmentButton.isEnabled = !state.busy
+                    }
+                    if (old == null || old.attachment != state.attachment) {
+                        attachmentButton.text = state.attachment?.let { "📎 " + it.displayName.take(18) } ?: "Joindre"
+                        attachmentButton.contentDescription = state.attachment?.let { "Document joint : ${it.displayName}" } ?: "Joindre un document local"
+                    }
                     if (shownMessages != state.messages) {
-                        val changed = shownMessages.size == state.messages.size &&
-                            (0 until shownMessages.lastIndex).all { shownMessages[it] == state.messages[it] }
-                        val newMessage = state.messages.size > oldCount
-                        shownMessages.clear()
-                        shownMessages.addAll(state.messages)
-                        if (newMessage) streamingFollow.onNewMessage()
-                        if (changed && shownMessages.isNotEmpty()) {
-                            adapter.notifyMessageContentChanged(shownMessages.lastIndex)
-                        } else {
-                            adapter.notifyDataSetChanged()
+                        val oldCount = shownMessages.size
+                        val newCount = state.messages.size
+                        if (newCount > oldCount) streamingFollow.onNewMessage()
+                        when {
+                            oldCount == newCount && oldCount > 0 &&
+                                shownMessages.last().id == state.messages.last().id &&
+                                (0 until shownMessages.lastIndex).all { shownMessages[it] == state.messages[it] } -> {
+                                shownMessages[shownMessages.lastIndex] = state.messages.last()
+                                adapter.notifyMessageContentChanged(shownMessages.lastIndex)
+                            }
+                            newCount > oldCount && shownMessages.indices.all { shownMessages[it] == state.messages[it] } -> {
+                                shownMessages.addAll(state.messages.subList(oldCount, newCount))
+                                adapter.notifyItemRangeInserted(oldCount, newCount - oldCount)
+                            }
+                            else -> {
+                                shownMessages.clear()
+                                shownMessages.addAll(state.messages)
+                                adapter.notifyDataSetChanged()
+                            }
                         }
-                        if (streamingFollow.following) scrollChatToBottom()
+                        scrollChatToBottom()
                     }
                     val key = state.busy to state.modelName
                     if (selectedTab == 1 && key != lastModelsKey) { renderModels(); lastModelsKey = key }
@@ -251,13 +270,14 @@ class MainActivity : AppCompatActivity() {
                             if (userDraggingMessages) {
                                 streamingFollow.onUserViewport(isNearMessageBottom())
                                 userDraggingMessages = false
+                                scrollChatToBottom()
                             }
                         }
                     }
                 }
 
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    if (userDraggingMessages) streamingFollow.onUserViewport(isNearMessageBottom())
+                    if (userDraggingMessages && dy != 0) streamingFollow.onUserViewport(isNearMessageBottom())
                 }
             })
         }
@@ -298,12 +318,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scrollChatToBottom() {
-        if (!streamingFollow.following || adapter.itemCount == 0) return
-        messageList.post {
-            if (streamingFollow.following && adapter.itemCount > 0) {
-                messageList.scrollBy(0, Int.MAX_VALUE)
+        if (pendingBottomScroll != null || !canKeepChatBottom()) return
+        // At most one scroll after layout per frame; never race the user's drag/fling.
+        pendingBottomScroll = OneShotPreDrawListener.add(messageList) {
+            pendingBottomScroll = null
+            if (canKeepChatBottom()) {
+                val manager = messageList.layoutManager as? LinearLayoutManager ?: return@add
+                val lastPosition = adapter.itemCount - 1
+                val last = manager.findViewByPosition(lastPosition)
+                if (last == null) {
+                    manager.scrollToPosition(lastPosition)
+                    // The jump lays out the row on the next frame, which can still
+                    // need a final adjustment for a reply taller than the viewport.
+                    pendingBottomScroll = OneShotPreDrawListener.add(messageList) {
+                        pendingBottomScroll = null
+                        if (canKeepChatBottom()) {
+                            manager.findViewByPosition(adapter.itemCount - 1)?.let(::scrollLastRowIntoView)
+                        }
+                    }
+                } else {
+                    scrollLastRowIntoView(last)
+                }
             }
         }
+    }
+
+    private fun canKeepChatBottom(): Boolean =
+        streamingFollow.canFollow(userDraggingMessages) && adapter.itemCount > 0 &&
+            messageList.isAttachedToWindow && messageList.isShown
+
+    private fun scrollLastRowIntoView(last: View) {
+        val bottomEdge = messageList.height - messageList.paddingBottom
+        val delta = last.bottom - bottomEdge
+        if (delta > 0) messageList.scrollBy(0, delta)
     }
 
     private fun attachmentAction() {
@@ -319,6 +366,20 @@ class MainActivity : AppCompatActivity() {
             .setNeutralButton("Retirer") { _, _ -> model.clearAttachment() }
             .setPositiveButton("Remplacer") { _, _ -> attachmentPicker.launch(arrayOf("*/*")) }
             .show()
+    }
+
+    private fun showModelMemoryCheck(bytes: Long) {
+        val profile = HardwareProfile.detect(this)
+        val current = MemoryPolicy.plan(profile, bytes, model.performanceMode, model.compactMode)
+        val mode = when {
+            current == null -> "Pas de chargement prévu dans l’état actuel."
+            current.options.compact -> "CPU compact prévu · ${current.options.contextSize} tokens."
+            else -> "Profil standard prévu · ${current.options.contextSize} tokens."
+        }
+        val download = "Cette mesure ne lance ni chargement ni téléchargement. PocketAI remesure la RAM après avoir libéré son modèle."
+        MaterialAlertDialogBuilder(this).setTitle("Vérifier la RAM")
+            .setMessage("$mode\n\n${MemoryPolicy.fitSummary(profile, bytes)}\n\n$download")
+            .setPositiveButton("Fermer", null).show()
     }
 
     private fun renderModels() {
@@ -340,7 +401,7 @@ class MainActivity : AppCompatActivity() {
             isEnabled = !busy
             setOnCheckedChangeListener { _, checked -> model.compactMode = checked; renderModels() }
         })
-        modelsPanel.addView(text("PocketAI libère d’abord le modèle actif et ses caches, puis mesure la RAM. Il passe en mode réduit si le mode normal manque de marge. Ce mode ajuste le contexte, compresse le cache de conversation si compatible et lit les poids depuis le fichier. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
+        modelsPanel.addView(text("PocketAI libère d’abord le modèle actif et ses caches, puis mesure la RAM. Il passe en CPU compact si nécessaire : contexte plus court, cache réduit si compatible et poids lus à la demande. Le stockage n’est pas de la RAM : un gros modèle peut ralentir.", 13f))
         modelsPanel.addView(SwitchMaterial(this).apply {
             text = "Décharger après 2 min en arrière-plan"
             isChecked = model.autoUnload
@@ -376,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             val origin = if (linked) "Lien · sans copie" else if (entry != null) "Version suivie" else "Copie privée"
             contents.addView(text("$origin · ${size(file.bytes)}" + if (loaded) " · chargé" else if (model.lastUsed(file)) " · dernier utilisé" else "", 13f))
             if (entry != null) contents.addView(text(file.name, 12f))
-            if (plan == null && !loaded) contents.addView(text("Marge mémoire faible. La RAM sera revérifiée au chargement.", 13f))
+            if (plan == null && !loaded) contents.addView(text(MemoryPolicy.fitSummary(profile, file.bytes), 13f))
             else if (plan != null && !loaded) contents.addView(text(
                 "Contexte prévu · ${plan.options.contextSize} tokens" +
                     if (plan.options.compact) " · CPU compact${if (plan.automaticCompact) " auto" else ""}" else "", 12f))
@@ -385,6 +446,7 @@ class MainActivity : AppCompatActivity() {
                 model.loadModel(file)
                 tabs.getTabAt(0)?.select()
             }.apply { isEnabled = !busy })
+            controls.addView(button("RAM") { showModelMemoryCheck(file.bytes) }.apply { isEnabled = !busy })
             if (linked) controls.addView(button("Délier") {
                 model.forget(file)
                 renderModels()
@@ -443,6 +505,7 @@ class MainActivity : AppCompatActivity() {
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
                 if (available?.options?.compact == true) contents.addView(text("Contexte compact prévu · ${available.options.contextSize} tokens.", 12f))
+                else if (!canFit) contents.addView(text(MemoryPolicy.fitSummary(profile, entry.sizeBytes), 12f))
                 else contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))
                 val controls = row()
@@ -451,6 +514,7 @@ class MainActivity : AppCompatActivity() {
                         .setMessage("Le téléchargement utilise Internet et ${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio de stockage environ. Consulte la licence du modèle avant utilisation.")
                         .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
                 }.apply { isEnabled = !model.state.value.busy && !alreadyInstalled && !matchingLink && canFit })
+                controls.addView(button("RAM") { showModelMemoryCheck(entry.sizeBytes) }.apply { isEnabled = !busy })
                 controls.addView(button("Source") { openLink(entry.licenseUrl) })
                 contents.addView(controls); modelsPanel.addView(card(contents))
             }
@@ -759,9 +823,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTab() {
+        pendingBottomScroll?.removeListener()
+        pendingBottomScroll = null
         listOf(chat, modelsPanel.parent as View, creationPanel.parent as View, settingsPanel.parent as View).forEachIndexed { index, view ->
             view.visibility = if (index == selectedTab) View.VISIBLE else View.GONE
         }
+        if (selectedTab == 0) scrollChatToBottom()
         if (selectedTab == 1) { renderModels(); lastModelsKey = model.state.value.busy to model.state.value.modelName }
         if (selectedTab == 2) renderCreation()
         if (selectedTab == 3) renderSettings()

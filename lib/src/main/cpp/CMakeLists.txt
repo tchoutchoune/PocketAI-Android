@@ -56,6 +56,8 @@ if(GGML_VULKAN)
     set(SPIRV-Headers_DIR "${VULKAN_TOOLS_DIR}/share/cmake/SPIRV-Headers" CACHE PATH "SPIRV header package")
 endif()
 add_subdirectory("${LLAMA_SRC}" build-llama)
+include(demand-mmap.cmake)
+pocketai_enable_demand_mmap("${LLAMA_SRC}")
 
 add_library(${CMAKE_PROJECT_NAME} SHARED
         ai_chat.cpp)

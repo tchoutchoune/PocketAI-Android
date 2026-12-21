@@ -228,7 +228,12 @@ bool load_selected_model_layers(int layers, bool cpu_output = false) {
     params.progress_callback_user_data = nullptr;
     ++gpu_load_attempts;
     params.load_mode = LLAMA_LOAD_MODE_MMAP;
-    if (options.compact) params.use_extra_bufts = false;
+    if (options.compact) {
+        params.use_extra_bufts = false;
+        // The build overlay disables whole-file prefetch for this CPU profile.
+        // Marked expert rows also use llama.cpp's on-demand mapping.
+        params.lazy_mode = LLAMA_LAZY_MODE_ON;
+    }
     if (model_stream) {
         if (fseek(model_stream.get(), 0, SEEK_SET) != 0) return false;
         model = llama_model_load_from_file_ptr(model_stream.get(), params);
@@ -1034,7 +1039,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeDiagnostics(JNIEnv *env, 
         << "; auto-tuned: " << (tuned_thread_choice ? std::to_string(tuned_thread_choice) : "not run") << '\n';
     out << "Context: " << (context ? llama_n_ctx(context) : options.context) << " / requested " << options.context
         << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; ubatch: " << active_ubatch << "; temperature: " << options.temperature << '\n';
-    out << "Weights: mmap requested; source: " << (model_stream ? "descriptor" : "private")
+    out << (options.compact ? "Weights: demand mmap; source: " : "Weights: mmap with prefetch; source: ") << (model_stream ? "descriptor" : "private")
         << "; KV cache: " << (context ? cache_name(active_cache) : "not allocated") << '\n';
     out << "Generated: " << budget.produced << " / " << budget.limit << "; context shifts: " << shifts
         << "; turn evictions: " << turn_evictions << "; resident turns: " << turns.size() << '\n';

@@ -126,7 +126,14 @@ class ChatAdapter(
     }
 
     private fun bindContent(holder: MessageHolder, message: ChatMessage) {
-        val visible = if (message.isUser) message.content else ResponseText.visible(message.content)
+        // The ViewModel sanitizes streaming snapshots away from the UI thread.
+        val visible = if (message.isUser || message.isStreaming) message.content else ResponseText.visible(message.content)
+        if (message.isStreaming && holder.streamingMessageId == message.id) {
+            renderStreamingBody(holder, visible)
+            return
+        }
+        holder.streamingMessageId = if (message.isStreaming) message.id else null
+        holder.renderedPreview = null
         if (message.isUser) {
             holder.body.setTextIsSelectable(true)
             holder.body.movementMethod = null
@@ -136,7 +143,7 @@ class ChatAdapter(
             // trigger expensive spans/layout while RecyclerView is following the bottom.
             holder.body.setTextIsSelectable(false)
             holder.body.movementMethod = null
-            holder.body.text = visible.ifBlank { "Préparation de la réponse…" }
+            renderStreamingBody(holder, visible)
         } else {
             holder.body.setTextIsSelectable(false)
             holder.body.movementMethod = LinkMovementMethod.getInstance()
@@ -164,6 +171,19 @@ class ChatAdapter(
                 Toast.makeText(context, "Aucune application de partage disponible.", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun renderStreamingBody(holder: MessageHolder, visible: String) {
+        val old = holder.renderedPreview
+        if (old == visible) return
+        if (StreamingPreview.canAppend(old, visible)) {
+            holder.body.append(visible, checkNotNull(old).length, visible.length)
+        } else {
+            // Editable buffering lets TextView keep its layout and update the
+            // affected paragraph instead of resetting the whole reply on each token.
+            holder.body.setText(visible.ifBlank { "Préparation de la réponse…" }, TextView.BufferType.EDITABLE)
+        }
+        holder.renderedPreview = visible
     }
 
     private fun action(label: String) = MaterialButton(context, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -200,5 +220,8 @@ class ChatAdapter(
         val export: MaterialButton,
         val share: MaterialButton,
         val speak: MaterialButton,
-    ) : RecyclerView.ViewHolder(view)
+    ) : RecyclerView.ViewHolder(view) {
+        var streamingMessageId: String? = null
+        var renderedPreview: String? = null
+    }
 }

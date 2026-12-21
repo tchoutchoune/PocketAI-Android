@@ -103,3 +103,10 @@ La branche de validation ajoute des mesures avant/après libération et après
 chargement, ainsi que des sections Android compatibles Perfetto. Aucun SDK
 supplémentaire, aucun changement de moteur ni transmission de traces.
 Voir la [veille et le protocole de test](docs/VEILLE-ANDROID.md).
+
+### 4.5.3 Test : réponses progressives et modèles plus grands
+
+- Le chat affiche un aperçu léger pendant la génération ; le Markdown complet arrive à la fin. Le suivi du bas s’interrompt dès que tu remontes la conversation.
+- Dans **Modèles**, la commande **RAM** estime la taille de fichier admissible ou la RAM manquante sans décharger ni télécharger. Le chargement remesure après nettoyage et refait au plus un essai à 512 tokens en CPU compact si la préparation du contexte standard échoue.
+- En CPU compact, le moteur mappe les poids en lecture à la demande sans précharger le fichier complet. Il ne verrouille pas le fichier en RAM. La latence peut augmenter si Android doit relire les poids. Le plafond de sécurité et la protection CPU OnePlus restent actifs.
+- Le catalogue propose désormais un Qwen 3.5 9B de 3,19 Go (UD-IQ2_XXS) à côté du Q4 de 5,68 Go. La quantification plus forte peut réduire la qualité ; la capacité estimée n’est pas une garantie. Un GGUF local existant se lie sans copie. Utiliser un GGUF monofichier ; le sélecteur ne reconstruit pas les GGUF fractionnés.

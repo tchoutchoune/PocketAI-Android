@@ -5,6 +5,8 @@ internal class StreamingFollowState {
     var following: Boolean = true
         private set
 
+    fun canFollow(userScrolling: Boolean): Boolean = following && !userScrolling
+
     fun onUserViewport(nearBottom: Boolean) {
         following = nearBottom
     }
