@@ -18,6 +18,10 @@
 #include "sampling.h"
 #include "log.h"
 #include "llama.h"
+#ifdef POCKETAI_DISK_ENGINE
+#include "llama-disk.h"
+#include <fcntl.h>
+#endif
 #include "ggml-backend.h"
 #include "inference_helpers.h"
 #include "runtime_policy.h"
@@ -235,11 +239,26 @@ bool load_selected_model_layers(int layers, bool cpu_output = false) {
         params.lazy_mode = LLAMA_LAZY_MODE_ON;
     }
     if (model_stream) {
+#ifdef POCKETAI_DISK_ENGINE
+        // Discard only clean cache created by verification of this same descriptor.
+        (void) posix_fadvise(fileno(model_stream.get()), 0, 0, POSIX_FADV_DONTNEED);
+#endif
         if (fseek(model_stream.get(), 0, SEEK_SET) != 0) return false;
         model = llama_model_load_from_file_ptr(model_stream.get(), params);
     } else {
         model = llama_model_load_from_file(model_path.c_str(), params);
     }
+#ifdef POCKETAI_DISK_ENGINE
+    if (model) {
+        llama_disk::llama_disk_stats disk{};
+        llama_disk::get_stats(&disk);
+        if (!disk.direct_io || disk.arena_bytes == 0) {
+            llama_model_free(model);
+            model = nullptr;
+            throw std::runtime_error("direct storage reads required");
+        }
+    }
+#endif
     if (model) {
         gpu_layers = use_gpu ? std::min(layers, llama_model_n_layer(model) + 1) : 0;
         output_on_cpu = use_gpu && cpu_output;
@@ -487,12 +506,20 @@ std::string format_message(const std::string &role, const std::string &content, 
             marker.role = "user";
             marker.content = "PocketAI_Prefix_Probe_41e7";
             pair.messages.push_back(marker);
-            const auto joined = common_chat_templates_apply(templates.get(), pair).prompt;
+            const auto joined = common_chat_templates_apply(templates.get(), pair).prompt
+#ifdef POCKETAI_DISK_ENGINE
+                .str()
+#endif
+                ;
             auto split = joined.rfind("<|im_start|>user");
             if (split != std::string::npos && joined.find(marker.content, split) != std::string::npos)
                 return joined.substr(0, split);
         }
-        return common_chat_templates_apply(templates.get(), in).prompt;
+        return common_chat_templates_apply(templates.get(), in).prompt
+#ifdef POCKETAI_DISK_ENGINE
+            .str()
+#endif
+            ;
     };
     std::string prefix;
     if (!input.messages.empty()) prefix = render(input);
@@ -563,8 +590,10 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject, jstr
         common_log_set_verbosity_thold(-1);
         llama_log_set(private_backend_log, nullptr);
         ggml_log_set(private_backend_log, nullptr);
+#ifndef POCKETAI_DISK_ENGINE
         const auto path = java_text(env, directory);
         ggml_backend_load_all_from_path(path.c_str());
+#endif
         llama_backend_init();
         if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
             throw_io(env, "CPU inference backend is unavailable"); return;
@@ -643,7 +672,13 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstr
 
     if (!want_gpu) {
         try { return load_selected_model_layers(0) ? 0 : 1; }
-        catch (...) { return 1; }
+        catch (...) {
+#ifdef POCKETAI_DISK_ENGINE
+            return 4;
+#else
+            return 1;
+#endif
+        }
     }
 
     // Fast path: request the maximum selected offload. llama.cpp clamps this to the model.
@@ -1039,7 +1074,15 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_nativeDiagnostics(JNIEnv *env, 
         << "; auto-tuned: " << (tuned_thread_choice ? std::to_string(tuned_thread_choice) : "not run") << '\n';
     out << "Context: " << (context ? llama_n_ctx(context) : options.context) << " / requested " << options.context
         << "; backoffs: " << context_backoffs << "; batch: " << options.batch << "; ubatch: " << active_ubatch << "; temperature: " << options.temperature << '\n';
+#ifdef POCKETAI_DISK_ENGINE
+    llama_disk::llama_disk_stats disk{};
+    llama_disk::get_stats(&disk);
+    out << "Arena: " << disk.arena_bytes / 1048576 << " MiB; direct reads: " << disk.direct_io
+        << "; bytes read: " << disk.bytes << '\n';
+    out << "Weights: direct storage; source: " << (model_stream ? "descriptor" : "private")
+#else
     out << (options.compact ? "Weights: demand mmap; source: " : "Weights: mmap with prefetch; source: ") << (model_stream ? "descriptor" : "private")
+#endif
         << "; KV cache: " << (context ? cache_name(active_cache) : "not allocated") << '\n';
     out << "Generated: " << budget.produced << " / " << budget.limit << "; context shifts: " << shifts
         << "; turn evictions: " << turn_evictions << "; resident turns: " << turns.size() << '\n';

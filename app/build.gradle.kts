@@ -10,8 +10,8 @@ android {
         applicationId = "com.pocketai.app"
         minSdk = 33
         targetSdk = 36
-        versionCode = 40540
-        versionName = "4.5.4"
+        versionCode = 40550
+        versionName = "4.5.5"
         resValue("string", "app_name", "PocketAI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
@@ -21,13 +21,15 @@ android {
         val sourceRevision = providers.environmentVariable("POCKETAI_SOURCE_REVISION").orElse("local").get()
         require(sourceRevision == "local" || sourceRevision.matches(Regex("[0-9a-f]{40}")))
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
+        buildConfigField("boolean", "STORAGE_PREVIEW", "false")
     }
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".integration.v454ram"
+            buildConfigField("boolean", "STORAGE_PREVIEW", "true")
+            applicationIdSuffix = ".integration.v455disk"
             versionNameSuffix = "-integration-test"
-            resValue("string", "app_name", "PocketAI 4.5.4 Test")
+            resValue("string", "app_name", "PocketAI 4.5.5 Test")
         }
         release {
             isMinifyEnabled = true
@@ -45,6 +47,7 @@ dependencies {
     implementation(libs.bundles.androidx)
     implementation(libs.material)
     implementation(project(":lib"))
+    debugImplementation(project(":diskengine"))
     implementation("io.noties.markwon:core:4.6.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

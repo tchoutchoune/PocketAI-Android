@@ -528,6 +528,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         sampleModelMemory(MemoryPoint.MANUAL_RELEASE)
     }
 
+    internal fun openStorageScreen(open: () -> Unit) = task("Libération de la mémoire PocketAI…") {
+        releaseActiveModel()
+        update { it.copy(status = "Mode Stockage ouvert · chat principal conservé") }
+        open()
+    }
+
     fun unloadModel() = task("Libération de la mémoire…") {
         releaseActiveModel()
         update { it.copy(status = "Modèle et caches libérés · fichiers conservés") }

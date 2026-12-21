@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -82,6 +83,38 @@ internal class LocalModels(context: Context) {
                 // Native code duplicates the descriptor before returning from load.
                 loader("fd:${it.fd}")
             }
+        }
+    }
+
+    suspend fun storageLoad(
+        source: ModelSource, beforeLoad: suspend () -> Unit, loader: suspend (String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val pfd = source.uri?.let(::open) ?: ParcelFileDescriptor.open(
+            requireNotNull(source.privateFile), ParcelFileDescriptor.MODE_READ_ONLY
+        )
+        pfd.use {
+            require(it.statSize == StoragePolicy.FILE_BYTES) { "Ce profil accepte le Qwen3 8B Q4_K_M d’Unsloth référencé dans PocketAI." }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val fd = it.fileDescriptor
+            val start = Os.fstat(fd)
+            require(OsConstants.S_ISREG(start.st_mode)) { "Sélectionne un fichier local." }
+            val buffer = ByteArray(1024 * 1024)
+            var cursor = 0L
+            while (cursor < StoragePolicy.FILE_BYTES) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val count = Os.pread(fd, buffer, 0, minOf(buffer.size.toLong(), StoragePolicy.FILE_BYTES - cursor).toInt(), cursor)
+                require(count > 0) { "Le fichier est incomplet." }
+                digest.update(buffer, 0, count)
+                cursor += count
+            }
+            val end = Os.fstat(fd)
+            require(start.st_size == end.st_size && start.st_mtime == end.st_mtime && start.st_ctime == end.st_ctime) {
+                "Le fichier a changé pendant la vérification."
+            }
+            val fingerprint = digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
+            require(fingerprint == StoragePolicy.SHA256) { "Empreinte différente du GGUF testé. Le fichier n’a pas été modifié." }
+            beforeLoad()
+            loader("fd:${it.fd}")
         }
     }
 

@@ -6,6 +6,8 @@ on:
     paths:
       - 'app/**'
       - 'lib/**'
+      - 'diskengine/**'
+      - 'experiments/disk-streaming/android-local-only.patch'
       - 'gradle/**'
       - '*.gradle.kts'
       - 'gradle.properties'
@@ -90,6 +92,17 @@ jobs:
           path: llama.cpp
           fetch-depth: 1
           lfs: false
+      - name: Checkout pinned offline storage backend
+        uses: actions/checkout@v6
+        with:
+          repository: Horn-Studio/diskinfer-android
+          ref: 153acf1abf942ef6f7b76001824174e588000c3f
+          path: diskinfer
+          persist-credentials: false
+      - name: Apply the local-descriptor-only preview patch
+        run: |
+          git -C diskinfer apply --check "$GITHUB_WORKSPACE/experiments/disk-streaming/android-local-only.patch"
+          git -C diskinfer apply "$GITHUB_WORKSPACE/experiments/disk-streaming/android-local-only.patch"
       - name: Restore Gradle and native compiler caches
         uses: actions/cache@v6
         with:
@@ -127,6 +140,7 @@ jobs:
         env:
           POCKETAI_LLAMA_DIR: ${{ github.workspace }}/llama.cpp
           POCKETAI_VULKAN_DIR: /usr
+          POCKETAI_DISK_DIR: ${{ github.workspace }}/diskinfer/src/llama.cpp-fork
           CMAKE_BUILD_PARALLEL_LEVEL: '4'
         run: bash scripts/build.sh
       - name: Report compiler cache statistics
@@ -135,7 +149,7 @@ jobs:
       - name: Upload APKs and verification evidence
         uses: actions/upload-artifact@v6
         with:
-          name: PocketAI-4.5.4-parallel
+          name: PocketAI-4.5.5-storage
           path: out/*
           retention-days: 14
           if-no-files-found: error

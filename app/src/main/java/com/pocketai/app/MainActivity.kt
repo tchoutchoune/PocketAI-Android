@@ -382,6 +382,17 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Fermer", null).show()
     }
 
+    private fun openStorage(file: ModelSource? = null) {
+        if (!BuildConfig.STORAGE_PREVIEW) return
+        model.openStorageScreen {
+            if (isFinishing || isDestroyed) return@openStorageScreen
+            startActivity(Intent(this, StorageActivity::class.java).apply {
+                file?.uri?.let { putExtra("uri", it.toString()) }
+                file?.privateFile?.let { putExtra("file", it.absolutePath) }
+            })
+        }
+    }
+
     private fun renderModels() {
         modelsPanel.removeAllViews(); pad(modelsPanel)
         val profile = HardwareProfile.detect(this)
@@ -391,6 +402,10 @@ class MainActivity : AppCompatActivity() {
             modelsPanel.addView(text("Protection OnePlus 15 active · calcul CPU uniquement, y compris en mode Performances.", 14f, true))
         val busy = model.state.value.busy
         val compact = model.compactMode
+        if (BuildConfig.STORAGE_PREVIEW) {
+            modelsPanel.addView(button("Mode Stockage · gros GGUF (test)") { openStorage() }.apply { isEnabled = !busy })
+            modelsPanel.addView(text("Profil de secours CPU, sans copie, testé d’abord avec le Qwen3 8B Q4_K_M d’Unsloth.", 13f))
+        }
         modelsPanel.addView(button("Ouvrir des GGUF sans copie") {
             linkPicker.launch(arrayOf("*/*"))
         }.apply { isEnabled = !busy })
@@ -447,6 +462,8 @@ class MainActivity : AppCompatActivity() {
                 tabs.getTabAt(0)?.select()
             }.apply { isEnabled = !busy })
             controls.addView(button("RAM") { showModelMemoryCheck(file.bytes) }.apply { isEnabled = !busy })
+            if (BuildConfig.STORAGE_PREVIEW && file.bytes == StoragePolicy.FILE_BYTES)
+                contents.addView(button("Essayer en mode Stockage") { openStorage(file) }.apply { isEnabled = !busy })
             if (linked) controls.addView(button("Délier") {
                 model.forget(file)
                 renderModels()

@@ -28,17 +28,18 @@ import java.io.File
 import java.io.IOException
 
 /** Owns one native model. The mutex also protects operations across suspended Flow emissions. */
-internal class InferenceEngineImpl private constructor(nativeLibDir: String) : InferenceEngine {
+internal class InferenceEngineImpl private constructor(nativeLibDir: String, private val storage: Boolean) : InferenceEngine {
     companion object {
         private const val TAG = "PocketAI.Engine"
         @Volatile private var instance: InferenceEngineImpl? = null
 
-        internal fun getInstance(context: Context): InferenceEngine = synchronized(this) {
+        internal fun getInstance(context: Context, storage: Boolean = false): InferenceEngine = synchronized(this) {
             val current = instance
+            check(current == null || current.storage == storage) { "Backends must run in separate processes" }
             if (current != null) {
                 check(!current.closing && !current.destroyed) { "Previous inference engine is closing; retry shortly" }
                 current
-            } else InferenceEngineImpl(context.applicationInfo.nativeLibraryDir).also { instance = it }
+            } else InferenceEngineImpl(context.applicationInfo.nativeLibraryDir, storage).also { instance = it }
         }
     }
 
@@ -87,7 +88,7 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
     private val initialization = scope.async {
         try {
             _state.value = InferenceEngine.State.Initializing
-            System.loadLibrary("ai-chat")
+            System.loadLibrary(if (storage) "ai-chat-disk" else "ai-chat")
             init(nativeLibDir)
             synchronized(nativeControlLock) { nativeLoaded = true }
             setThreadLimitNative(thermalThreadLimit)
@@ -205,8 +206,10 @@ internal class InferenceEngineImpl private constructor(nativeLibDir: String) : I
             startOperation()
             _state.value = InferenceEngine.State.LoadingModel
             try {
-                if (load(pathToModel) != 0) {
+                val loadResult = load(pathToModel)
+                if (loadResult != 0) {
                     if (cancelled) throw CancellationException("Model loading cancelled")
+                    if (loadResult == 4 && storage) throw IOException("Lecture directe impossible avec cette source. Choisis le GGUF dans le stockage interne du téléphone.")
                     throw IOException("Impossible de lire les poids du GGUF : fichier incomplet, architecture non prise en charge ou mémoire insuffisante. Pour un GGUF fractionné, utilise une version en un seul fichier.")
                 }
                 currentCoroutineContext().ensureActive()
