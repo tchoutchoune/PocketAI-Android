@@ -51,6 +51,18 @@ class MainActivityTest {
         assertEquals(3, tabs(activity).selectedTabPosition)
     }
 
+    @Test fun quickDownloadsStayInsidePocketAI() {
+        val activity = start()
+        button(activity, "Télécharger un modèle").performClick()
+        assertEquals(1, tabs(activity).selectedTabPosition)
+        val choices = views(activity).filterIsInstance<MaterialButton>()
+            .filter { it.text.toString().startsWith("Télécharger · Qwen 3 ") }
+        assertEquals(3, choices.size)
+        choices.single { "14B" in it.text.toString() }.performClick()
+        assertNull(shadowOf(activity).nextStartedActivity)
+        assertFalse(ViewModelProvider(activity)[ChatViewModel::class.java].state.value.busy)
+    }
+
     @Test fun noCopyPickerSupportsMultipleDocuments() {
         val activity = start()
         tabs(activity).getTabAt(1)!!.select()

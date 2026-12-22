@@ -25,6 +25,7 @@ import java.security.MessageDigest
 internal data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
     val busy: Boolean = false,
+    val transferPercent: Int? = null,
     val status: String = "Choisis un modèle pour commencer",
     val modelName: String? = null,
     val error: String? = null,
@@ -239,7 +240,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 block()
                 logs.event("operation_completed=$label")
             } catch (e: CancellationException) {
-                update { it.copy(status = "Annulé") }
+                update { it.copy(status = if (it.transferPercent != null) "Téléchargement en pause · reprends dans Modèles" else "Annulé") }
                 logs.event("operation_cancelled=$label")
                 throw e
             } catch (e: Exception) {
@@ -257,7 +258,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     needsHistoryRestore = true
                     update { it.copy(modelName = null) }
                 }
-                update { s -> s.copy(busy = false, messages = s.messages.map { it.copy(isStreaming = false) }) }
+                update { s -> s.copy(busy = false, transferPercent = null, messages = s.messages.map { it.copy(isStreaming = false) }) }
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     try { conversations.save(state.value.messages) }
                     catch (storageError: Exception) {
@@ -320,11 +321,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadModel(entry: ModelEntry) = task("Téléchargement de ${entry.title}…") {
-        val file = models.download(entry) { received, total ->
-            val percent = if (total > 0) "${received * 100 / total}%" else "${received / 1024 / 1024} Mo"
-            update { it.copy(status = "${entry.title} · $percent") }
+        val saved = models.savedBytes(entry)
+        update { it.copy(transferPercent = (saved * 100 / entry.sizeBytes).toInt(),
+            status = if (saved > 0) "Reprise de ${entry.title}…" else "Connexion · ${entry.title}…") }
+        models.download(entry) { received, total ->
+            val percent = (received * 100 / total).toInt()
+            val amount = "%.2f / %.2f Go".format(received / 1e9, total / 1e9)
+            update { it.copy(status = "${entry.title} · $percent % · $amount", transferPercent = percent) }
         }
-        update { it.copy(status = "${file.name} disponible") }
+        update { it.copy(status = "${entry.title} vérifié · touche Charger dans Modèles") }
     }
 
     internal fun loadModel(file: ModelSource) = task("Préparation de ${file.name}…") {

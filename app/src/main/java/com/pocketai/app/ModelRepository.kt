@@ -43,6 +43,10 @@ class ModelRepository(private val context: Context,
 
     private fun partials() = directory.listFiles().orEmpty().filter { it.isFile && it.name.startsWith(".") && it.extension == "part" }
 
+    internal fun savedBytes(entry: ModelEntry): Long =
+        File(directory, ".sync-${entry.id}-${entry.sha256}.part").length()
+            .takeIf { it in 1 until entry.sizeBytes } ?: 0L
+
     fun incompleteBytes() = partials().sumOf { it.length() }
 
     suspend fun clearIncomplete() = withContext(Dispatchers.IO) {
@@ -110,7 +114,7 @@ class ModelRepository(private val context: Context,
         } finally { connection.disconnect() }
     }
 
-    internal suspend fun latest(seed: ModelEntry) = withContext(Dispatchers.IO) { latestBlocking(seed) }
+    internal suspend fun latest(seed: ModelEntry) = withContext(Dispatchers.IO) { if (directDownload(seed)) seed else latestBlocking(seed) }
 
     suspend fun download(entry: ModelEntry, onProgress: (Long, Long) -> Unit): File {
         require(entry in catalogue) { "Modèle hors catalogue." }
@@ -149,14 +153,14 @@ class ModelRepository(private val context: Context,
                     temporary.delete()
                     offset = 0
                 }
-                preflight(entry.sizeBytes, offset)
+                preflight(entry.sizeBytes, offset, entry)
                 var connection: HttpsURLConnection? = null
                 try {
                     connection = openHttps(entry.url, offset)
                     if (connection.responseCode == 200) {
                         offset = 0
                         temporary.delete()
-                        preflight(entry.sizeBytes)
+                        preflight(entry.sizeBytes, entry = entry)
                     } else {
                         require(validRange(connection.getHeaderField("Content-Range"), offset, entry.sizeBytes))
                     }
@@ -195,12 +199,13 @@ class ModelRepository(private val context: Context,
             }
         }
 
-    private fun preflight(bytes: Long, offset: Long = 0) {
-        require(bytes <= modelSizeLimit()) {
+    private fun preflight(bytes: Long, offset: Long = 0, entry: ModelEntry? = null) {
+        require(bytes <= modelSizeLimit() || (entry != null && bytes == entry.sizeBytes && directDownload(entry))) {
             "Ce modèle dépasse le budget mémoire prudent de cet appareil. Choisissez un modèle plus petit."
         }
-        require(directory.usableSpace >= bytes - offset + STORAGE_RESERVE) {
-            "Espace insuffisant : libérez au moins ${((bytes - offset + STORAGE_RESERVE) / MIB)} Mo."
+        val missing = bytes - offset + STORAGE_RESERVE - directory.usableSpace
+        require(missing <= 0) {
+            "Espace insuffisant. Libère encore ${(missing + MIB - 1) / MIB} Mio de stockage."
         }
     }
 
@@ -295,7 +300,7 @@ class ModelRepository(private val context: Context,
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 20_000
             connection.readTimeout = 20_000
-            connection.setRequestProperty("User-Agent", "PocketAI-Android/4.4")
+            connection.setRequestProperty("User-Agent", "PocketAI-Android/4.5.8")
             connection.setRequestProperty("Accept-Encoding", "identity")
             try {
                 val code = connection.responseCode
@@ -321,6 +326,11 @@ class ModelRepository(private val context: Context,
         private const val STORAGE_RESERVE = 256L * MIB
         private const val BUFFER_BYTES = 256 * 1024
         private val ioMutex = Mutex()
+
+        // Keep the exact GGUF revisions supported by the disk engine, even during automatic updates.
+        internal fun directDownload(entry: ModelEntry): Boolean =
+            BuildConfig.STORAGE_PREVIEW && entry in catalogue && entry.sha256 != null &&
+                entry.sha256 == StoragePolicy.digestFor(entry.sizeBytes)
 
         internal fun validRange(value: String?, offset: Long, size: Long): Boolean =
             offset in 1 until size && value == "bytes $offset-${size - 1}/$size"
@@ -398,6 +408,14 @@ class ModelRepository(private val context: Context,
                 useCases = "Raisonnement, RAM importante",
                 sha256 = "120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4",
                 licenseUrl = "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
+            ),
+            ModelEntry(
+                id = "qwen3-14b-q4_k_m", title = "Qwen 3 14B",
+                url = "https://huggingface.co/unsloth/Qwen3-14B-GGUF/resolve/a04a82c4739b3ef5fa6da7d10261db2c67dd1985/Qwen3-14B-Q4_K_M.gguf",
+                sizeBytes = 9001753984L, description = "Q4_K_M · Unsloth · expérimental",
+                useCases = "Essai sur stockage, réponses très lentes possibles",
+                sha256 = "5eaa0870bd81ed3b58a630a271234cfa604e43ffb3a19cd68e54a80dd9d52a66",
+                licenseUrl = "https://huggingface.co/unsloth/Qwen3-14B-GGUF",
             ),
             ModelEntry(
                 id = "qwen3.5-9b-q4_k_m", title = "Qwen 3.5 9B",

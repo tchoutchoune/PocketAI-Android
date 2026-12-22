@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var model: ChatViewModel
     private lateinit var status: TextView
     private lateinit var modelBadge: TextView
+    private lateinit var browseModels: MaterialButton
     private lateinit var openModelButton: MaterialButton
     private lateinit var progress: ProgressBar
     private lateinit var messageList: RecyclerView
@@ -127,6 +128,8 @@ class MainActivity : AppCompatActivity() {
         modelBadge = text("Un assistant local, à ton rythme", 13f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(16), 0, dp(16), dp(6)) }
         root.addView(modelBadge)
         openModelButton = button("Ouvrir un modèle local") { linkPicker.launch(arrayOf("*/*")) }
+        browseModels = button("Télécharger un modèle") { tabs.getTabAt(1)?.select() }
+        root.addView(browseModels)
         root.addView(openModelButton)
         status = text("Préparation…", 12f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(16), dp(4), dp(16), dp(6)); setTextColor(Color.parseColor("#9DE3C5")) }
         val statusRow = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, dp(12), 0) }
@@ -158,6 +161,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onTabSelected(tab: TabLayout.Tab) {
                     selectedTab = tab.position
                     openModelButton.visibility = if (selectedTab == 0 && model.state.value.modelName == null) View.VISIBLE else View.GONE
+                    browseModels.visibility = openModelButton.visibility
                     showTab()
                 }
                 override fun onTabUnselected(tab: TabLayout.Tab) = Unit
@@ -181,6 +185,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     openModelButton.isEnabled = !state.busy
                     openModelButton.visibility = if (state.modelName == null && selectedTab == 0) View.VISIBLE else View.GONE
+                    browseModels.visibility = openModelButton.visibility
+                    if (old == null || old.transferPercent != state.transferPercent) {
+                        progress.isIndeterminate = state.transferPercent == null
+                        state.transferPercent?.let { progress.progress = it }
+                        stopButton.text = if (state.transferPercent == null) "Arrêter" else "Pause"
+                    }
                     if (old?.busy != state.busy) {
                         progress.visibility = if (state.busy) View.VISIBLE else View.GONE
                         stopButton.visibility = if (state.busy) View.VISIBLE else View.GONE
@@ -391,6 +401,21 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Fermer", null).show()
     }
 
+    private fun confirmModel(entry: ModelEntry) {
+        val saved = model.models.savedBytes(entry)
+        val remaining = "%.2f Go".format((entry.sizeBytes - saved) / 1e9)
+        val action = if (saved > 0) "Reprendre" else "Télécharger"
+        val profile = HardwareProfile.detect(this)
+        val note = if (ModelRepository.directDownload(entry) &&
+            MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, model.compactMode) == null)
+            StoragePolicy.status(profile, entry.sizeBytes) + "\n\n" else ""
+        MaterialAlertDialogBuilder(this).setTitle("$action · ${entry.title}")
+            .setMessage("${entry.url.substringAfterLast('/')}\n\n$remaining à télécharger sur le réseau actuel. Wi-Fi conseillé.\n\n" +
+                note + "PocketAI vérifie le fichier automatiquement. Garde l’application ouverte ou utilise Pause pour reprendre plus tard.")
+            .setNegativeButton("Annuler", null)
+            .setPositiveButton(action) { _, _ -> model.downloadModel(entry) }.show()
+    }
+
     private fun renderModels() {
         modelsPanel.removeAllViews(); pad(modelsPanel)
         val profile = HardwareProfile.detect(this)
@@ -400,24 +425,46 @@ class MainActivity : AppCompatActivity() {
             modelsPanel.addView(text("Protection OnePlus 15 active · calcul CPU uniquement, y compris en mode Performances.", 14f, true))
         val busy = model.state.value.busy
         val compact = model.compactMode
+        val installed = model.models.installed()
+        val sources = (model.localModels.linked() + installed.map { ModelSource.owned(it) })
+            .sortedByDescending(model::lastUsed)
+        val updates = model.models.updates
+        val managed = ModelRepository.catalogue.mapNotNull { entry ->
+            updates.current(entry)?.let { it.name to entry }
+        }.toMap()
+        fun size(bytes: Long) = "%.2f Gio".format(bytes / 1073741824.0)
+        val quick = ModelRepository.catalogue.filter { ModelRepository.directDownload(it) }
+        if (quick.isNotEmpty()) {
+            val choices = column()
+            choices.addView(text("Téléchargement direct", 18f, true))
+            choices.addView(text("GGUF Q4_K_M sélectionné automatiquement. Commence par le 4B pour des réponses plus rapides.", 13f))
+            for (entry in quick) {
+                val local = updates.current(entry)?.let { ModelSource.owned(it) }
+                    ?: sources.firstOrNull { it.uri != null && it.bytes == entry.sizeBytes &&
+                        it.name.equals(entry.url.substringAfterLast('/'), true) }
+                val saved = model.models.savedBytes(entry)
+                val label = when {
+                    local != null -> if (model.loaded(local)) "Chargé" else "Charger"
+                    saved > 0 -> "Reprendre ${saved * 100 / entry.sizeBytes} %"
+                    else -> "Télécharger"
+                }
+                val amount = "%.2f Go".format(entry.sizeBytes / 1e9)
+                choices.addView(button("$label · ${entry.title} · $amount") {
+                    if (local == null) confirmModel(entry)
+                    else {
+                        model.loadModel(local)
+                        tabs.getTabAt(0)?.select()
+                    }
+                }.apply { isEnabled = !busy && (local == null || !model.loaded(local)) })
+            }
+            choices.addView(text("14B expérimental · le chargement dépend de la RAM disponible et peut être très lent.", 12f))
+            modelsPanel.addView(card(choices))
+        }
         modelsPanel.addView(button("Parcourir les fichiers GGUF") {
             linkPicker.launch(arrayOf("*/*"))
             tabs.getTabAt(0)?.select()
         }.apply { isEnabled = !busy })
         modelsPanel.addView(text("Sélectionne le fichier déjà téléchargé. PocketAI choisit le chargement adapté. Les fichiers restent à leur place.", 13f))
-        if (BuildConfig.STORAGE_PREVIEW) {
-            modelsPanel.addView(button("Qwen3 14B · essai sur stockage") {
-                MaterialAlertDialogBuilder(this).setTitle("Qwen3 14B · expérimental")
-                    .setMessage(StoragePolicy.status(profile, StoragePolicy.LARGE_BYTES) +
-                        "\n\nFichier Unsloth de 9,00 Go. Le premier contrôle lit tout le fichier. La génération peut être très lente.\n\nSi tu as déjà le fichier, choisis Parcourir. Sinon, télécharge Qwen3-14B-Q4_K_M.gguf puis reviens ici.")
-                    .setPositiveButton("Parcourir") { _, _ ->
-                        linkPicker.launch(arrayOf("*/*"))
-                        tabs.getTabAt(0)?.select()
-                    }
-                    .setNeutralButton("Source") { _, _ -> openLink("https://huggingface.co/unsloth/Qwen3-14B-GGUF/blob/main/Qwen3-14B-Q4_K_M.gguf") }
-                    .setNegativeButton("Fermer", null).show()
-            }.apply { isEnabled = !busy })
-        }
         modelsPanel.addView(button("Options avancées") {
             val labels = arrayOf("Forcer la RAM réduite", "Décharger en arrière-plan")
             MaterialAlertDialogBuilder(this).setTitle("Options avancées")
@@ -428,14 +475,6 @@ class MainActivity : AppCompatActivity() {
         if (model.state.value.modelName != null) modelsPanel.addView(button("Décharger et libérer la mémoire") {
             model.unloadModel()
         }.apply { isEnabled = !busy })
-        val installed = model.models.installed()
-        val sources = (model.localModels.linked() + installed.map { ModelSource.owned(it) })
-            .sortedByDescending(model::lastUsed)
-        val updates = model.models.updates
-        val managed = ModelRepository.catalogue.mapNotNull { entry ->
-            updates.current(entry)?.let { it.name to entry }
-        }.toMap()
-        fun size(bytes: Long) = "%.2f Gio".format(bytes / 1073741824.0)
         val partial = model.models.incompleteBytes()
         modelsPanel.addView(text("Sur ce téléphone", 18f, true))
         modelsPanel.addView(text("Copies privées · ${size(installed.sumOf { it.length() })}   /   Liens · ${sources.count { it.uri != null }}", 13f))
@@ -508,7 +547,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { updates.schedule(checked) }.onFailure { showError("Planification impossible.") }
             }
         })
-        modelsPanel.addView(text("Chaque jour en charge sur réseau non facturé au volume. Seuls les modèles du catalogue déjà installés sont suivis. Une nouvelle révision garde l’ancienne copie.", 13f))
+        modelsPanel.addView(text("Chaque jour en charge sur réseau non facturé au volume. Les trois versions de lecture directe restent fixes pour garantir leur compatibilité. Une nouvelle révision garde l’ancienne copie.", 13f))
         modelsPanel.addView(text(updates.status, 13f))
         modelsPanel.addView(button("Vérifier maintenant") {
             MaterialAlertDialogBuilder(this).setTitle("Actualiser les modèles installés ?")
@@ -526,13 +565,14 @@ class MainActivity : AppCompatActivity() {
                 val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
                 val available = MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, compact)
                 val canFit = available != null
-                val directCandidate = BuildConfig.STORAGE_PREVIEW && entry.sha256 != null && entry.sha256 == StoragePolicy.digestFor(entry.sizeBytes)
+                val directCandidate = ModelRepository.directDownload(entry)
                 val mayDownload = canFit || directCandidate
                 val canRelease = MemoryPolicy.canRecheckAfterUnload(profile, entry.sizeBytes, model.state.value.modelName != null)
                 val canAct = !busy && !alreadyInstalled && !matchingLink
                 val action = when {
                     alreadyInstalled -> "Déjà installé"
                     matchingLink -> "Déjà lié"
+                    mayDownload && model.models.savedBytes(entry) > 0 -> "Reprendre"
                     mayDownload -> "Télécharger"
                     canRelease -> "Libérer la RAM"
                     else -> "Revérifier la RAM"
@@ -549,9 +589,7 @@ class MainActivity : AppCompatActivity() {
                 val controls = row()
                 controls.addView(button(action) {
                     when {
-                        mayDownload -> MaterialAlertDialogBuilder(this).setTitle("Télécharger ${entry.title} ?")
-                            .setMessage("Le téléchargement utilise Internet et ${size(entry.sizeBytes)} de stockage environ. Consulte la licence du modèle avant utilisation.")
-                            .setNegativeButton("Annuler", null).setPositiveButton("Télécharger") { _, _ -> model.downloadModel(entry) }.show()
+                        mayDownload -> confirmModel(entry)
                         canRelease -> MaterialAlertDialogBuilder(this).setTitle("Décharger et revérifier ?")
                             .setMessage("PocketAI décharge son modèle actif et mesure à nouveau la RAM. La conversation et les fichiers restent en place. Aucun téléchargement ne démarre.")
                             .setNegativeButton("Annuler", null)

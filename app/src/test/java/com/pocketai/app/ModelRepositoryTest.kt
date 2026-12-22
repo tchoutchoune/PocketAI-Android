@@ -65,8 +65,8 @@ class ModelRepositoryTest {
     }
 
     @Test fun catalogueUsesPinnedOfficialWeightsAndChecksums() {
-        assertEquals(14, ModelRepository.catalogue.size)
-        assertEquals(14, ModelRepository.catalogue.map { it.id }.distinct().size)
+        assertEquals(15, ModelRepository.catalogue.size)
+        assertEquals(15, ModelRepository.catalogue.map { it.id }.distinct().size)
         ModelRepository.catalogue.forEach { entry ->
             assertTrue(PublishedModel.repo(entry).substringBefore("/") in setOf("Qwen", "unsloth"))
             assertTrue(Regex("/resolve/[0-9a-f]{40}/").containsMatchIn(entry.url))
@@ -74,6 +74,38 @@ class ModelRepositoryTest {
             assertTrue(entry.sizeBytes > 300_000_000L)
             assertTrue(entry.licenseUrl.startsWith("https://huggingface.co/"))
         }
+    }
+
+    @Test fun directDownloadsUseOnlyExactDiskModels() = runBlocking {
+        val pinned = ModelRepository.catalogue.filter { ModelRepository.directDownload(it) }
+        assertEquals(listOf(StoragePolicy.SMALL_BYTES, StoragePolicy.FILE_BYTES, StoragePolicy.LARGE_BYTES),
+            pinned.map { it.sizeBytes })
+        val offline = ModelRepository(context) { _, _ -> error("Unexpected revision lookup") }
+        for (entry in pinned) {
+            assertEquals(entry, offline.latest(entry))
+            assertFalse(ModelRepository.directDownload(entry.copy(sha256 = "0".repeat(64))))
+            assertFalse(ModelRepository.directDownload(entry.copy(url = "https://example.org/model.gguf")))
+        }
+    }
+
+    @Test fun largeTransferResumesAboveFourGiB() = runBlocking {
+        val entry = ModelRepository.catalogue.single { it.sizeBytes == StoragePolicy.LARGE_BYTES }
+        val offset = 5_000_000_000L
+        val part = File(context.filesDir, "models/.sync-${entry.id}-${entry.sha256}.part")
+        java.io.RandomAccessFile(part, "rw").use { it.setLength(offset) }
+        try {
+            var requested = false
+            val repo = ModelRepository(context) { url, start ->
+                assertEquals(entry.url, url)
+                assertEquals(offset, start)
+                requested = true
+                throw java.io.IOException("offline")
+            }
+            assertEquals(offset, repo.savedBytes(entry))
+            assertTrue(runCatching { repo.download(entry) { _, _ -> } }.isFailure)
+            assertTrue(requested)
+            assertEquals(offset, repo.savedBytes(entry))
+        } finally { part.delete() }
     }
 
     private fun validGguf() = ByteArray(128).apply {
