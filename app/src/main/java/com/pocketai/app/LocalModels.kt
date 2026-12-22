@@ -93,7 +93,9 @@ internal class LocalModels(context: Context) {
             requireNotNull(source.privateFile), ParcelFileDescriptor.MODE_READ_ONLY
         )
         pfd.use {
-            require(it.statSize == StoragePolicy.FILE_BYTES) { "Ce profil accepte le Qwen3 8B Q4_K_M d’Unsloth référencé dans PocketAI." }
+            val bytes = it.statSize
+            require(bytes == source.bytes) { "La taille a changé. Sélectionne à nouveau le fichier." }
+            val expected = requireNotNull(StoragePolicy.digestFor(bytes)) { "GGUF non référencé pour la lecture directe." }
             val digest = java.security.MessageDigest.getInstance("SHA-256")
             val fd = it.fileDescriptor
             val start = Os.fstat(fd)
@@ -102,13 +104,13 @@ internal class LocalModels(context: Context) {
             var cursor = 0L
             var nextReport = 10
             onProgress(0)
-            while (cursor < StoragePolicy.FILE_BYTES) {
+            while (cursor < bytes) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val count = Os.pread(fd, buffer, 0, minOf(buffer.size.toLong(), StoragePolicy.FILE_BYTES - cursor).toInt(), cursor)
+                val count = Os.pread(fd, buffer, 0, minOf(buffer.size.toLong(), bytes - cursor).toInt(), cursor)
                 require(count > 0) { "Le fichier est incomplet." }
                 digest.update(buffer, 0, count)
                 cursor += count
-                val pct = (cursor * 100 / StoragePolicy.FILE_BYTES).toInt()
+                val pct = (cursor * 100 / bytes).toInt()
                 if (pct >= nextReport) {
                     onProgress(pct)
                     nextReport = pct + 10
@@ -119,7 +121,7 @@ internal class LocalModels(context: Context) {
                 "Le fichier a changé pendant la vérification."
             }
             val fingerprint = digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
-            require(fingerprint == StoragePolicy.SHA256) { "Empreinte différente du GGUF testé. Le fichier n’a pas été modifié." }
+            require(fingerprint == expected) { "Empreinte différente du GGUF Unsloth référencé. Le fichier n’a pas été modifié." }
             loader(it)
         }
     }

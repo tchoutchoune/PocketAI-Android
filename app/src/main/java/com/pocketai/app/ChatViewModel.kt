@@ -405,6 +405,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 prepareStorage(file)
                 return
             }
+            if (BuildConfig.STORAGE_PREVIEW && (decision == null || preferStorage) &&
+                StoragePolicy.digestFor(file.bytes) != null) error(StoragePolicy.status(profile, file.bytes))
             if (preferStorage) error("La lecture directe n’est pas disponible pour ce fichier ou avec cette RAM. Essaie le chargement automatique.")
             val plan = decision ?: error(
                 "Après libération du modèle et des caches : " + MemoryPolicy.fitSummary(profile, file.bytes)

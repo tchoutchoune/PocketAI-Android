@@ -405,6 +405,19 @@ class MainActivity : AppCompatActivity() {
             tabs.getTabAt(0)?.select()
         }.apply { isEnabled = !busy })
         modelsPanel.addView(text("Sélectionne le fichier déjà téléchargé. PocketAI choisit le chargement adapté. Les fichiers restent à leur place.", 13f))
+        if (BuildConfig.STORAGE_PREVIEW) {
+            modelsPanel.addView(button("Qwen3 14B · essai sur stockage") {
+                MaterialAlertDialogBuilder(this).setTitle("Qwen3 14B · expérimental")
+                    .setMessage(StoragePolicy.status(profile, StoragePolicy.LARGE_BYTES) +
+                        "\n\nFichier Unsloth de 9,00 Go. Le premier contrôle lit tout le fichier. La génération peut être très lente.\n\nSi tu as déjà le fichier, choisis Parcourir. Sinon, télécharge Qwen3-14B-Q4_K_M.gguf puis reviens ici.")
+                    .setPositiveButton("Parcourir") { _, _ ->
+                        linkPicker.launch(arrayOf("*/*"))
+                        tabs.getTabAt(0)?.select()
+                    }
+                    .setNeutralButton("Source") { _, _ -> openLink("https://huggingface.co/unsloth/Qwen3-14B-GGUF/blob/main/Qwen3-14B-Q4_K_M.gguf") }
+                    .setNegativeButton("Fermer", null).show()
+            }.apply { isEnabled = !busy })
+        }
         modelsPanel.addView(button("Options avancées") {
             val labels = arrayOf("Forcer la RAM réduite", "Décharger en arrière-plan")
             MaterialAlertDialogBuilder(this).setTitle("Options avancées")
@@ -443,8 +456,8 @@ class MainActivity : AppCompatActivity() {
             contents.addView(text("$origin · ${size(file.bytes)}" + if (loaded) " · chargé" else if (model.lastUsed(file)) " · dernier utilisé" else "", 13f))
             if (entry != null) contents.addView(text(file.name, 12f))
             if (plan == null && !loaded) contents.addView(text(
-                if (BuildConfig.STORAGE_PREVIEW && StoragePolicy.plan(profile, file.bytes) != null)
-                    "Lecture depuis le stockage possible · réponses plus lentes."
+                if (BuildConfig.STORAGE_PREVIEW && StoragePolicy.digestFor(file.bytes) != null)
+                    StoragePolicy.status(profile, file.bytes)
                 else "PocketAI vérifiera la mémoire après avoir libéré le modèle actif.", 13f))
             else if (plan != null && !loaded) contents.addView(text(
                 "Contexte prévu · ${plan.options.contextSize} tokens" +
@@ -455,7 +468,7 @@ class MainActivity : AppCompatActivity() {
                 tabs.getTabAt(0)?.select()
             }.apply { isEnabled = !busy })
             controls.addView(button("RAM") { showModelMemoryCheck(file.bytes) }.apply { isEnabled = !busy })
-            if (BuildConfig.STORAGE_PREVIEW && file.bytes == StoragePolicy.FILE_BYTES)
+            if (BuildConfig.STORAGE_PREVIEW && StoragePolicy.digestFor(file.bytes) != null)
                 contents.addView(button("Essayer avec moins de RAM") {
                     model.loadUsingLessMemory(file)
                     tabs.getTabAt(0)?.select()
@@ -513,7 +526,7 @@ class MainActivity : AppCompatActivity() {
                 val matchingLink = sources.any { it.uri != null && it.name.equals(entry.url.substringAfterLast('/'), true) && it.bytes == entry.sizeBytes }
                 val available = MemoryPolicy.plan(profile, entry.sizeBytes, model.performanceMode, compact)
                 val canFit = available != null
-                val directCandidate = BuildConfig.STORAGE_PREVIEW && entry.sha256 == StoragePolicy.SHA256
+                val directCandidate = BuildConfig.STORAGE_PREVIEW && entry.sha256 != null && entry.sha256 == StoragePolicy.digestFor(entry.sizeBytes)
                 val mayDownload = canFit || directCandidate
                 val canRelease = MemoryPolicy.canRecheckAfterUnload(profile, entry.sizeBytes, model.state.value.modelName != null)
                 val canAct = !busy && !alreadyInstalled && !matchingLink
@@ -529,7 +542,7 @@ class MainActivity : AppCompatActivity() {
                 contents.addView(text(entry.description, 14f))
                 if (entry.useCases.isNotBlank()) contents.addView(text("Idéal pour : ${entry.useCases}", 13f))
                 if (available?.options?.compact == true) contents.addView(text("Contexte compact prévu · ${available.options.contextSize} tokens.", 12f))
-                else if (directCandidate && !canFit) contents.addView(text("Téléchargement possible. Le chargement dépendra de la RAM disponible et du stockage.", 12f))
+                else if (directCandidate && !canFit) contents.addView(text(StoragePolicy.status(profile, entry.sizeBytes), 12f))
                 else if (!canFit) contents.addView(text(MemoryPolicy.fitSummary(profile, entry.sizeBytes), 12f))
                 else contents.addView(text("${advice.detail} Contexte prévu ~${advice.contextTokens / 1024.0}K · ${if (advice.gpuCandidate) "GPU candidat" else "CPU prévu"}.", 12f))
                 contents.addView(text("${"%.2f".format(entry.sizeBytes / (1024.0 * 1024 * 1024))} Gio · taille de référence", 12f))

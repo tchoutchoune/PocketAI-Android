@@ -87,9 +87,10 @@ class StorageWorkerService : Service() {
             StorageCommand.LOAD -> {
                 finishStream()
                 val fd = requireNotNull(model) { "Aucun fichier sélectionné." }
-                require(fd.statSize == StoragePolicy.FILE_BYTES) { "Ce modèle n’est pas encore pris en charge en lecture directe." }
-                val mode = StoragePolicy.plan(HardwareProfile.detect(this), fd.statSize)
-                    ?: error("Mémoire insuffisante ou téléphone trop chaud pour la lecture directe.")
+                require(StoragePolicy.digestFor(fd.statSize) != null) { "Ce modèle n’est pas encore pris en charge en lecture directe." }
+                val profile = HardwareProfile.detect(this)
+                val mode = StoragePolicy.plan(profile, fd.statSize)
+                    ?: error(StoragePolicy.status(profile, fd.statSize))
                 Os.setenv("LLAMA_DISK_STREAM_MB", mode.arena.toString(), true)
                 Os.setenv("LLAMA_DISK_PIN_MB", mode.pinned.toString(), true)
                 Os.setenv("LLAMA_DISK_PREFETCH", if (mode.prefetch) "1" else "0", true)
